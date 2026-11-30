@@ -91,7 +91,7 @@ func (p *openViCloud) Configure(ctx context.Context, req provider.ConfigureReque
 		resp.Diagnostics.AddError("Missing API token", problem)
 		return
 	}
-	client, err := api.New(url, token, p.version, &http.Client{Timeout: 60 * time.Second})
+	client, err := api.New(url, token, p.version, &http.Client{Transport: api.WithDeadline(http.DefaultTransport, 60*time.Second)})
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid api_url", err.Error())
 		return

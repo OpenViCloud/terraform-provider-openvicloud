@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestNew_SendsTheTokenAndTheProviderVersion(t *testing.T) {
@@ -89,5 +91,34 @@ func TestAnswerLost_OnlyForGatewayErrors(t *testing.T) {
 func TestNewIdempotencyKey_IsNewEachTime(t *testing.T) {
 	if NewIdempotencyKey() == NewIdempotencyKey() || len(NewIdempotencyKey()) != 32 {
 		t.Fatal("keys must be 32 hex characters and differ")
+	}
+}
+
+// A request without a deadline of its own is cut off after the limit; one that sets a longer deadline (a code upload)
+// is left alone. http.Client.Timeout could not do the second.
+func TestWithDeadline_CutsOffARequestWithoutADeadline_AndLeavesOneWithItsOwn(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.Write([]byte("late"))
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: WithDeadline(http.DefaultTransport, 100*time.Millisecond)}
+
+	_, err := client.Get(server.URL)
+	if err == nil {
+		t.Fatal("a request without a deadline outlived the limit")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("a request with its own longer deadline was cut off: %v", err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	if string(body) != "late" {
+		t.Fatalf("body = %q", body)
 	}
 }

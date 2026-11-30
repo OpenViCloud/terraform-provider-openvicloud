@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"time"
 )
 
 // Problem is the error body of every /v1 route: { status, title, code }.
@@ -70,4 +72,45 @@ func NewIdempotencyKey() string {
 // the same key is safe.
 func AnswerLost(status int) bool {
 	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+}
+
+// WithDeadline gives every request that has no deadline of its own at most limit to finish, upload and answer
+// included. It stands in for http.Client.Timeout, which cannot be lifted for one request: a function's code upload
+// puts its own longer deadline on its context and the transport leaves that request alone.
+func WithDeadline(next http.RoundTripper, limit time.Duration) http.RoundTripper {
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return deadlineTransport{next: next, limit: limit}
+}
+
+type deadlineTransport struct {
+	next  http.RoundTripper
+	limit time.Duration
+}
+
+func (t deadlineTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if _, has := request.Context().Deadline(); has {
+		return t.next.RoundTrip(request)
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), t.limit)
+	response, err := t.next.RoundTrip(request.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	// The deadline also covers reading the answer, so it ends when the body is closed, not before.
+	response.Body = cancelOnClose{ReadCloser: response.Body, cancel: cancel}
+	return response, nil
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
 }

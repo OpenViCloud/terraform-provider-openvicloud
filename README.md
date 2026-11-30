@@ -11,7 +11,7 @@ OpenViCloud portal (API tokens page).
 | Kind | Name |
 |---|---|
 | Data source | `openvicloud_clusters`, `openvicloud_templates`, `openvicloud_vm_offerings`, `openvicloud_volume_offerings` |
-| Resource | `openvicloud_network`, `openvicloud_firewall_rule`, `openvicloud_ssh_key`, `openvicloud_vm`, `openvicloud_volume`, `openvicloud_volume_attachment`, `openvicloud_load_balancer` |
+| Resource | `openvicloud_network`, `openvicloud_firewall_rule`, `openvicloud_ssh_key`, `openvicloud_vm`, `openvicloud_volume`, `openvicloud_volume_attachment`, `openvicloud_load_balancer`, `openvicloud_function_secret`, `openvicloud_function` |
 
 ```hcl
 terraform {
@@ -89,6 +89,42 @@ resource "openvicloud_load_balancer" "web" {
   network_id     = openvicloud_network.web.id
   listener       = [{ protocol = "TCP", port = 80, target_port = 8080 }]
   backend_vm_ids = [openvicloud_vm.web.id]
+}
+```
+
+A function (on a tenant with a function cluster) is a zip of code plus its configuration. Every change of the zip
+(`source_code_hash`) or of `runtime`, `handler`, `memory_mib`, `timeout_seconds`, `schedule`, `environment` or
+`secret_environment` uploads a new immutable version and deploys it, in place: the function keeps its id and URL, and
+`version_number` goes up. Only `name` and `cluster_id` replace it. Create and update wait until the new version runs;
+a zip is at most 50 MiB and is checked before any request. Set `source_code_hash = filebase64sha256(filename)` (or
+`data.archive_file.<name>.output_base64sha256`): without it a changed zip goes unnoticed. The function's access key is
+not managed here.
+
+A secret's value is sent once and never read back; Terraform keeps it in state like other sensitive values. A changed
+value adds a version to the secret in place. A function names a secret with `version = "latest"` (pinned when its
+version is uploaded) or a number, so a rotated secret reaches a running function only with a new function version: set
+`version = tostring(openvicloud_function_secret.db.version)` to have the rotation plan one. Destroying a secret a
+running function still uses fails with `FUNCTION_SECRET_IN_USE`.
+
+```hcl
+resource "openvicloud_function_secret" "db" {
+  name  = "DB_PASSWORD"
+  value = var.db_password # a sensitive variable
+}
+
+resource "openvicloud_function" "hello" {
+  name             = "hello"
+  runtime          = "python3.15"
+  handler          = "app.handler"
+  filename         = "hello.zip"
+  source_code_hash = filebase64sha256("hello.zip")
+  environment      = { LOG_LEVEL = "info" }
+  secret_environment = {
+    DB_PASSWORD = {
+      secret  = openvicloud_function_secret.db.name
+      version = tostring(openvicloud_function_secret.db.version)
+    }
+  }
 }
 ```
 

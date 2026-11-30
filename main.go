@@ -10,6 +10,8 @@ import (
 	"github.com/OpenViCloud/terraform-provider-openvicloud/datasource"
 	"github.com/OpenViCloud/terraform-provider-openvicloud/provider"
 	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/firewallrule"
+	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/function"
+	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/functionsecret"
 	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/loadbalancer"
 	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/network"
 	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/sshkey"
@@ -33,6 +35,7 @@ func DataSources() []func() tfdatasource.DataSource {
 func Resources() []func() resource.Resource {
 	return []func() resource.Resource{
 		network.New, firewallrule.New, sshkey.New, vm.New, volume.New, volumeattachment.New, loadbalancer.New,
+		functionsecret.New, function.New,
 	}
 }
 

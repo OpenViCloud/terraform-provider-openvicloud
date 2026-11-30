@@ -32,6 +32,16 @@ const (
 
 var realClock = wait.Clock{Now: time.Now, Sleep: time.Sleep}
 
+// pollEvery is how long a wait sleeps between two polls; tests of the provider shorten it with SetPollInterval.
+var pollEvery = interval
+
+// SetPollInterval changes the time between two polls of a wait and returns what restores it. Only tests call it.
+func SetPollInterval(d time.Duration) (restore func()) {
+	before := pollEvery
+	pollEvery = d
+	return func() { pollEvery = before }
+}
+
 type function struct{ client *api.ClientWithResponses }
 
 type model struct {
@@ -128,7 +138,7 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			},
 			"handler": schema.StringAttribute{
 				Optional:    true,
-				Description: "Python and Node.js: the file and function, `<path>.<function>` (for example `app.handler`). Go has no handler.",
+				Description: "Python and Node.js: the file and function, `<path>.<function>` (for example `app.handler`): dotted identifiers of letters, digits and underscores, not starting with a digit, at least two, at most 128 characters. Go has no handler.",
 				Validators:  []validator.String{handlerName{}},
 			},
 			"memory_mib": schema.Int32Attribute{
@@ -143,7 +153,7 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			},
 			"schedule": schema.StringAttribute{
 				Optional:    true,
-				Description: "A cron schedule of five fields, in UTC, at most once a minute; the function is also called on it.",
+				Description: "A cron schedule of five fields separated by one space, in UTC, at most once a minute; the function is also called on it. Each field is `*` or numbers, ranges and steps within its bounds (minute 0-59, hour 0-23, day of month 1-31, month 1-12, day of week 0-6); no names or macros.",
 				Validators:  []validator.String{cronFields{}},
 			},
 			"environment": schema.MapAttribute{
@@ -186,7 +196,7 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			},
 			"version_number": schema.Int32Attribute{
 				Computed:    true,
-				Description: "The number of the version that runs (1, 2, 3, …). Every read sets it to the running version, also one deployed from outside Terraform.",
+				Description: "The number of the version that runs (1, 2, 3, …). Read sets it to the running version when the API names one, also a version deployed from outside Terraform.",
 			},
 		},
 	}
@@ -281,7 +291,7 @@ func (r *function) deploy(ctx context.Context, id string, plan model) (*api.Func
 	}
 	// A deploy while another waits is refused: wait it out (an apply interrupted, a deploy from the portal).
 	var last lastAnswer
-	err := wait.Until(ctx, realClock, timeout, interval, r.pollDeployable(id, &last))
+	err := wait.Until(ctx, realClock, timeout, pollEvery, r.pollDeployable(id, &last))
 	if err != nil {
 		return nil, 0, fmt.Errorf("waiting for the function's pending deploy: %w", last.timeout(err))
 	}
@@ -301,7 +311,7 @@ func (r *function) deploy(ctx context.Context, id string, plan model) (*api.Func
 	}
 	var found *api.FunctionQueryResult
 	last = lastAnswer{}
-	err = wait.Until(ctx, realClock, timeout, interval, r.pollDeployed(id, versionId, &found, &last))
+	err = wait.Until(ctx, realClock, timeout, pollEvery, r.pollDeployed(id, versionId, &found, &last))
 	if err != nil {
 		return nil, 0, fmt.Errorf("waiting for the version to run: %w", last.timeout(err))
 	}
@@ -453,7 +463,7 @@ func (r *function) Delete(ctx context.Context, req resource.DeleteRequest, resp 
 	// so destroy and replace work on a tainted function. Only a 404 (already gone) skips the wait; any other answer that is
 	// not the function is tried again until the deadline.
 	var last lastAnswer
-	err := wait.Until(ctx, realClock, timeout, interval, r.pollDeletable(id, &last))
+	err := wait.Until(ctx, realClock, timeout, pollEvery, r.pollDeletable(id, &last))
 	if err != nil {
 		resp.Diagnostics.AddError("Waiting for the function's pending deploy failed", last.timeout(err).Error())
 		return
@@ -471,7 +481,7 @@ func (r *function) Delete(ctx context.Context, req resource.DeleteRequest, resp 
 		return
 	}
 	last = lastAnswer{}
-	err = wait.Until(ctx, realClock, timeout, interval, r.pollGone(id, &last))
+	err = wait.Until(ctx, realClock, timeout, pollEvery, r.pollGone(id, &last))
 	if err != nil {
 		resp.Diagnostics.AddError("Waiting for the function to be deleted failed", last.timeout(err).Error())
 	}

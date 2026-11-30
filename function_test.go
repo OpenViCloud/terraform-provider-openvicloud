@@ -504,13 +504,20 @@ func TestFunction_ConfigTheApiWouldRefuse_FailsAtPlanWithoutAnyRequest(t *testin
 		change  func(c *functionCfg)
 		pattern string
 	}{
-		"memory not a step of 128":      {func(c *functionCfg) { c.extra = "memory_mib = 200" }, `(?s)memory_mib.*multiple\s+of\s+128`},
-		"handler without a dot":         {func(c *functionCfg) { c.handler = "handler" }, `(?s)Invalid\s+handler`},
-		"handler with an empty part":    {func(c *functionCfg) { c.handler = "app..handler" }, `(?s)Invalid\s+handler`},
-		"handler starting with a digit": {func(c *functionCfg) { c.handler = "1app.handler" }, `(?s)Invalid\s+handler`},
-		"handler too long":              {func(c *functionCfg) { c.handler = "app." + strings.Repeat("h", 125) }, `(?s)at\s+most\s+128`},
-		"schedule of four fields":       {func(c *functionCfg) { c.extra = `schedule = "* * * *"` }, `(?s)Invalid\s+schedule`},
-		"schedule of six fields":        {func(c *functionCfg) { c.extra = `schedule = "0 * * * * *"` }, `(?s)Invalid\s+schedule`},
+		"memory not a step of 128":       {func(c *functionCfg) { c.extra = "memory_mib = 200" }, `(?s)memory_mib.*multiple\s+of\s+128`},
+		"handler without a dot":          {func(c *functionCfg) { c.handler = "handler" }, `(?s)Invalid\s+handler`},
+		"handler with an empty part":     {func(c *functionCfg) { c.handler = "app..handler" }, `(?s)Invalid\s+handler`},
+		"handler starting with a digit":  {func(c *functionCfg) { c.handler = "1app.handler" }, `(?s)Invalid\s+handler`},
+		"handler too long":               {func(c *functionCfg) { c.handler = "app." + strings.Repeat("h", 125) }, `(?s)at\s+most\s+128`},
+		"schedule of four fields":        {func(c *functionCfg) { c.extra = `schedule = "* * * *"` }, `(?s)Invalid\s+schedule`},
+		"schedule of six fields":         {func(c *functionCfg) { c.extra = `schedule = "0 * * * * *"` }, `(?s)Invalid\s+schedule`},
+		"schedule of letters":            {func(c *functionCfg) { c.extra = `schedule = "a b c d e"` }, `(?s)Invalid\s+schedule`},
+		"minute 60":                      {func(c *functionCfg) { c.extra = `schedule = "60 * * * *"` }, `(?s)Invalid\s+schedule`},
+		"weekday 7":                      {func(c *functionCfg) { c.extra = `schedule = "0 0 * * 7"` }, `(?s)Invalid\s+schedule`},
+		"step 0":                         {func(c *functionCfg) { c.extra = `schedule = "*/0 * * * *"` }, `(?s)Invalid\s+schedule`},
+		"fields separated by a tab":      {func(c *functionCfg) { c.extra = `schedule = "0\t0 * * *"` }, `(?s)Invalid\s+schedule`},
+		"fields separated by two spaces": {func(c *functionCfg) { c.extra = `schedule = "0  0 * * *"` }, `(?s)Invalid\s+schedule`},
+		"a space around the schedule":    {func(c *functionCfg) { c.extra = `schedule = " 0 0 * * *"` }, `(?s)Invalid\s+schedule`},
 		"a name in both environments": {func(c *functionCfg) {
 			c.extra = "environment = { DB = \"x\" }\n  secret_environment = { DB = { secret = \"S\" } }"
 		}, `(?s)DB.*both\s+environment\s+and\s+secret_environment`},
@@ -537,7 +544,7 @@ func TestFunction_ConfigAtTheEdgesOfTheLimits_IsPlanned(t *testing.T) {
 	path, hash := writeZip(t, "v1")
 	cfg := newFunctionCfg(path, hash)
 	cfg.handler = "pkg.sub.Handler_1"
-	cfg.extra = "memory_mib = 2048\n  schedule = \"  0   */2 * * 1-5 \"\n  environment = { A = \"1\" }\n  secret_environment = { B = { secret = \"S\" } }"
+	cfg.extra = "memory_mib = 2048\n  schedule = \"0 */2 * * 1-5\"\n  environment = { A = \"1\" }\n  secret_environment = { B = { secret = \"S\" } }"
 	f.secrets["S"] = &fakeSecret{values: []string{"a"}}
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
@@ -604,7 +611,9 @@ func TestFunction_UpdateOfAFunctionThatIsDeploying_WaitsBeforeItDeploys(t *testi
 						if f.refusals() != 0 || len(f.deploys) != 2 {
 							return fmt.Errorf("the update did not wait: %d refusals, %d deploys", f.refusals(), len(f.deploys))
 						}
-						return nil
+						// The provider holds the upload back: it polled the function while it was Deploying and sent
+						// the version only after a poll that saw it settled.
+						return f.waitedBefore("UPLOAD", 2)
 					}),
 				),
 			},
@@ -623,7 +632,7 @@ func TestFunction_DestroyOfAFunctionThatIsDeploying_WaitsBeforeItDeletes(t *test
 			if f.refusals() != 0 || len(f.deletes) != 1 {
 				return fmt.Errorf("the destroy did not wait: %d refusals, %d deletes", f.refusals(), len(f.deletes))
 			}
-			return nil
+			return f.waitedBefore("DELETE", 2)
 		},
 		Steps: []resource.TestStep{
 			{Config: cfg.render(f.server.URL)},

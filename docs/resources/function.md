@@ -66,9 +66,9 @@ resource "openvicloud_function" "hello" {
 
 - `cluster_id` (String) The function cluster. When not set and the tenant sees exactly one function cluster (GET /v1/function-clusters), that one; with none or several, create fails and asks for it. A change replaces the function.
 - `environment` (Map of String) Environment variables of the version, in plain text: the API returns them as they are. Put credentials in secret_environment. The values are stored in the Terraform state and shown in plans: use `secret_environment` for anything secret. Names are letters, digits and underscores; `TITAN_*`, `PORT` and the names Knative sets are reserved.
-- `handler` (String) Python and Node.js: the file and function, `<path>.<function>` (for example `app.handler`). Go has no handler.
+- `handler` (String) Python and Node.js: the file and function, `<path>.<function>` (for example `app.handler`): dotted identifiers of letters, digits and underscores, not starting with a digit, at least two, at most 128 characters. Go has no handler.
 - `memory_mib` (Number) Memory of an instance in MiB, 128 to 2048 in steps of 128; the CPU follows the memory. Defaults to 128.
-- `schedule` (String) A cron schedule of five fields, in UTC, at most once a minute; the function is also called on it.
+- `schedule` (String) A cron schedule of five fields separated by one space, in UTC, at most once a minute; the function is also called on it. Each field is `*` or numbers, ranges and steps within its bounds (minute 0-59, hour 0-23, day of month 1-31, month 1-12, day of week 0-6); no names or macros.
 - `secret_environment` (Attributes Map) Secrets (openvicloud_function_secret) delivered as environment variables, by variable name. A version is pinned when the new function version is uploaded: a later version of the secret reaches the function only when a new function version is deployed, so a rotation of the secret is not applied by itself. Set `version` to `tostring(openvicloud_function_secret.<name>.version)` to have the rotation plan a new function version. (see [below for nested schema](#nestedatt--secret_environment))
 - `source_code_hash` (String) Set it to `filebase64sha256(filename)` (or `data.archive_file.<name>.output_base64sha256`): a changed hash uploads the zip as a new version. Without it a changed zip is not noticed; only a changed filename is. After an import the state has none and the next apply only records it.
 - `timeout_seconds` (Number) How long one call may run, 1 to 300 seconds. Defaults to 30.
@@ -77,7 +77,7 @@ resource "openvicloud_function" "hello" {
 
 - `id` (String) The ID of this resource.
 - `url` (String) The address of the function once it is deployed; null when the API has no function domain.
-- `version_number` (Number) The number of the version that runs (1, 2, 3, …). Every read sets it to the running version, also one deployed from outside Terraform.
+- `version_number` (Number) The number of the version that runs (1, 2, 3, …). Read sets it to the running version when the API names one, also a version deployed from outside Terraform.
 
 <a id="nestedatt--secret_environment"></a>
 ### Nested Schema for `secret_environment`

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/function"
 )
 
 // fakeFunctionApi answers the /v1 routes of functions and function secrets from memory, so Terraform itself plans and
@@ -39,7 +42,8 @@ type fakeFunctionApi struct {
 	deployPolls     int    // GETs of a function after a deploy that still say Deploying
 	deployFailure   string // when set, a deploy gives up with this reason
 	getsAfterDeploy int
-	refused         int // deploys and deletes answered 422 INVALID_STATUS because the function was Deploying
+	refused         int      // deploys and deletes answered 422 INVALID_STATUS because the function was Deploying
+	events          []string // what the function endpoints answered, in order: "GET Deploying", "GET Active", "UPLOAD", "DEPLOY", "DELETE"
 }
 
 type fakeSecret struct{ values []string }
@@ -49,7 +53,7 @@ type fakeFunction struct {
 	running                   string
 	reason                    string
 	pollsLeft                 int
-	busy                      int // GETs that still say Deploying; a deploy or a delete meanwhile is refused with 422
+	busy                      int // polls (GETs in a row, no other request between) that still say Deploying; a deploy or a delete meanwhile is refused with 422
 	versions                  []*fakeVersion
 }
 
@@ -71,6 +75,8 @@ func newFakeFunctionApi(t *testing.T) *fakeFunctionApi {
 		clusters: []string{"local-function"}, secrets: map[string]*fakeSecret{}, secretUse: map[string]string{},
 		functions: map[string]*fakeFunction{},
 	}
+	// The waits of the function resource poll every 5 s; against a fake they need not.
+	t.Cleanup(function.SetPollInterval(time.Millisecond))
 	mux := http.NewServeMux()
 	logged := func(handler http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -271,12 +277,19 @@ func (f *fakeFunctionApi) getFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	status := fn.status
 	if fn.busy > 0 {
-		fn.busy--
+		// A refresh is a GET of the function followed by a GET of its versions; only a GET right after a GET of the same
+		// function is a poll, and only a poll lets the busy period run out: the wait that has to happen is the one of the
+		// request that is held back, not the refresh before it.
+		self := "GET " + r.URL.Path
+		if n := len(f.requests); n >= 2 && f.requests[n-2] == self {
+			fn.busy--
+		}
 		status = "Deploying"
 	} else if fn.pollsLeft > 0 {
 		fn.pollsLeft--
 		status = "Deploying"
 	}
+	f.events = append(f.events, "GET "+status)
 	body := map[string]any{"id": fn.id, "name": fn.name, "clusterId": fn.cluster, "status": status}
 	if fn.running != "" {
 		body["runningVersionId"] = fn.running
@@ -302,6 +315,7 @@ func (f *fakeFunctionApi) deleteFunction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	fn.status = "Deleted"
+	f.events = append(f.events, "DELETE")
 	f.deletes = append(f.deletes, fn.id)
 	w.WriteHeader(http.StatusAccepted)
 }
@@ -346,6 +360,7 @@ func (f *fakeFunctionApi) uploadVersion(w http.ResponseWriter, r *http.Request) 
 		problem(w, http.StatusNotFound, "FUNCTION_NOT_FOUND", "Function not found.")
 		return
 	}
+	f.events = append(f.events, "UPLOAD")
 	f.uploads = append(f.uploads, upload)
 	version := &fakeVersion{id: fmt.Sprintf("a0000000-0000-4000-8000-%012d", len(f.uploads)), number: len(fn.versions) + 1, config: upload.config, code: upload.code}
 	fn.versions = append(fn.versions, version)
@@ -414,6 +429,7 @@ func (f *fakeFunctionApi) deploy(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, v := range fn.versions {
 		if v.id == body.VersionId {
+			f.events = append(f.events, "DEPLOY")
 			f.deploys = append(f.deploys, body.VersionId)
 			if f.deployFailure != "" {
 				fn.reason = f.deployFailure
@@ -458,8 +474,9 @@ func (f *fakeFunctionApi) markDeleted() {
 	}
 }
 
-// stayDeploying makes every function answer Deploying to its next n GETs (a deploy from the portal, an apply that was
-// interrupted): until then a deploy or a delete of it is refused with 422 INVALID_STATUS, as the API does.
+// stayDeploying makes every function answer Deploying (a deploy from the portal, an apply that was interrupted) until
+// the request that has to wait has polled it n times: a deploy or a delete of it meanwhile is refused with 422
+// INVALID_STATUS, as the API does. The reads of a refresh answer Deploying too but do not count.
 func (f *fakeFunctionApi) stayDeploying(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -473,4 +490,31 @@ func (f *fakeFunctionApi) refusals() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.refused
+}
+
+// waitedBefore reports whether the last request of this kind ("UPLOAD", "DEPLOY", "DELETE") came only after the
+// provider had polled the function at least polls times while it was Deploying and then once more with it settled.
+func (f *fakeFunctionApi) waitedBefore(kind string, polls int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at := -1
+	for i, e := range f.events {
+		if e == kind {
+			at = i
+		}
+	}
+	if at < 0 {
+		return fmt.Errorf("no %s was sent: %v", kind, f.events)
+	}
+	if at == 0 || f.events[at-1] != "GET Active" {
+		return fmt.Errorf("%s was not sent right after a poll that saw the function settled: %v", kind, f.events)
+	}
+	deploying := 0
+	for i := at - 2; i >= 0 && f.events[i] == "GET Deploying"; i-- {
+		deploying++
+	}
+	if deploying < polls {
+		return fmt.Errorf("%s came after %d polls that saw Deploying, want at least %d: %v", kind, deploying, polls, f.events)
+	}
+	return nil
 }

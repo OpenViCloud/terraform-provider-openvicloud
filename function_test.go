@@ -1,0 +1,497 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+)
+
+// tinyZip is a real zip of a one-file Python function.
+func tinyZip(t testing.TB, body string) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	archive := zip.NewWriter(&buffer)
+	file, err := archive.Create("app.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err = archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
+}
+
+// writeZip writes a zip with this handler body to a new file and returns the path and the hash filebase64sha256 gives.
+func writeZip(t testing.TB, body string) (path string, hash string) {
+	t.Helper()
+	content := tinyZip(t, body)
+	path = filepath.Join(t.TempDir(), "function.zip")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	return path, base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// functionCfg renders one openvicloud_function.f; extra is more attribute lines.
+type functionCfg struct {
+	name, cluster, runtime, handler, filename, hash, extra string
+}
+
+func newFunctionCfg(filename, hash string) functionCfg {
+	return functionCfg{name: "hello", runtime: "python3.12", handler: "app.handler", filename: filename, hash: hash}
+}
+
+func (c functionCfg) render(url string) string {
+	lines := []string{
+		fmt.Sprintf("name = %q", c.name), fmt.Sprintf("runtime = %q", c.runtime), fmt.Sprintf("handler = %q", c.handler),
+		fmt.Sprintf("filename = %q", c.filename),
+	}
+	if c.cluster != "" {
+		lines = append(lines, fmt.Sprintf("cluster_id = %q", c.cluster))
+	}
+	if c.hash != "" {
+		lines = append(lines, fmt.Sprintf("source_code_hash = %q", c.hash))
+	}
+	return fmt.Sprintf(`
+provider "openvicloud" {
+  api_url = %q
+  token   = "ovc_unit_test"
+}
+
+resource "openvicloud_function" "f" {
+  %s
+  %s
+}
+`, url, strings.Join(lines, "\n  "), c.extra)
+}
+
+func action(a plancheck.ResourceActionType) resource.ConfigPlanChecks {
+	return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("openvicloud_function.f", a)}}
+}
+
+// titan-ops features/ovc-function/design.md#function-surfaces: the create makes the function, uploads the zip as a
+// multipart version (config + code, Idempotency-Key), deploys that version and waits until the function is Active.
+func TestFunction_Create_UploadsTheZipAsMultipart_Deploys_AndWaitsForActive(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	f.secrets["DB_PASSWORD"] = &fakeSecret{values: []string{"a", "b"}}
+	f.deployPolls = 1
+	path, hash := writeZip(t, "def handler(event): return 'hello'")
+	cfg := newFunctionCfg(path, hash)
+	cfg.extra = `
+  memory_mib      = 256
+  timeout_seconds = 10
+  schedule        = "*/5 * * * *"
+  environment     = { LOG_LEVEL = "info" }
+  secret_environment = {
+    DB  = { secret = "DB_PASSWORD" }
+    API = { secret = "DB_PASSWORD", version = "2" }
+  }
+`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config:           cfg.render(f.server.URL),
+			ConfigPlanChecks: action(plancheck.ResourceActionCreate),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttrSet("openvicloud_function.f", "id"),
+				resource.TestCheckResourceAttr("openvicloud_function.f", "cluster_id", "local-function"),
+				resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "1"),
+				resource.TestCheckResourceAttrSet("openvicloud_function.f", "url"),
+				checkFake(func() error {
+					if len(f.creates) != 1 || f.creates[0]["name"] != "hello" || f.creates[0]["clusterId"] != "local-function" {
+						return fmt.Errorf("creates = %v (the only function cluster is the default)", f.creates)
+					}
+					if len(f.uploads) != 1 {
+						return fmt.Errorf("uploads = %d", len(f.uploads))
+					}
+					up := f.uploads[0]
+					if up.key == "" || up.contentType != "multipart/form-data" || up.configType != "application/json" {
+						return fmt.Errorf("upload key %q, type %q, config type %q", up.key, up.contentType, up.configType)
+					}
+					want := map[string]any{
+						"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(10),
+						"schedule": "*/5 * * * *", "env": map[string]any{"LOG_LEVEL": "info"},
+						// "latest" goes as the string, a pinned version as a number.
+						"secrets": map[string]any{
+							"DB":  map[string]any{"secret": "DB_PASSWORD", "version": "latest"},
+							"API": map[string]any{"secret": "DB_PASSWORD", "version": float64(2)},
+						},
+					}
+					if !reflect.DeepEqual(up.config, want) {
+						return fmt.Errorf("config = %v, want %v", up.config, want)
+					}
+					if !bytes.Equal(up.code, tinyZip(t, "def handler(event): return 'hello'")) || up.codeName != "function.zip" {
+						return fmt.Errorf("the code part is %d bytes named %q", len(up.code), up.codeName)
+					}
+					if len(f.deploys) != 1 || f.deploys[0] != "a0000000-0000-4000-8000-000000000001" {
+						return fmt.Errorf("deploys = %v", f.deploys)
+					}
+					// One GET that said Deploying, one that said Active: the create waited.
+					if f.getsAfterDeploy < 2 {
+						return fmt.Errorf("the create did not wait for the function to be Active: %d GETs after the deploy", f.getsAfterDeploy)
+					}
+					return nil
+				}),
+			),
+		}},
+	})
+}
+
+// Apply twice with nothing changed: the plan is empty (the harness also checks that after every step) and no request
+// that changes anything reaches the API, not even an upload of the same zip.
+func TestFunction_ApplyTwiceWithTheSameZip_PlansNothing_AndWritesNothing(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	cfg.extra = `environment = { A = "1" }`
+	var writes int
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: cfg.render(f.server.URL)},
+			{
+				PreConfig:        func() { writes = f.writes() },
+				Config:           cfg.render(f.server.URL),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check: checkFake(func() error {
+					if f.writes() != writes || len(f.uploads) != 1 || len(f.deploys) != 1 {
+						return fmt.Errorf("a no-change apply wrote: %v", f.requests)
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}
+
+// A new hash, or a change of any configuration a version carries, is a new version that is deployed: the function is
+// updated in place (same id, same function), version_number goes up.
+func TestFunction_AChangeThatMakesAVersion_UploadsAndDeploysItInPlace(t *testing.T) {
+	changes := map[string]func(t *testing.T, c *functionCfg){
+		"source_code_hash": func(t *testing.T, c *functionCfg) { c.filename, c.hash = writeZip(t, "v2") },
+		"memory_mib":       func(t *testing.T, c *functionCfg) { c.extra = "memory_mib = 512" },
+		"timeout_seconds":  func(t *testing.T, c *functionCfg) { c.extra = "timeout_seconds = 60" },
+		"handler":          func(t *testing.T, c *functionCfg) { c.handler = "app.other" },
+		"runtime":          func(t *testing.T, c *functionCfg) { c.runtime = "python3.13" },
+		"schedule":         func(t *testing.T, c *functionCfg) { c.extra = `schedule = "0 * * * *"` },
+		"environment":      func(t *testing.T, c *functionCfg) { c.extra = `environment = { A = "2" }` },
+		"secret_environment": func(t *testing.T, c *functionCfg) {
+			c.extra = `secret_environment = { S = { secret = "DB_PASSWORD" } }`
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeFunctionApi(t)
+			f.secrets["DB_PASSWORD"] = &fakeSecret{values: []string{"a"}}
+			path, hash := writeZip(t, "v1")
+			first := newFunctionCfg(path, hash)
+			second := first
+			change(t, &second)
+			var id string
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{
+					{
+						Config: first.render(f.server.URL),
+						Check: func(s *terraform.State) error {
+							id = s.RootModule().Resources["openvicloud_function.f"].Primary.ID
+							return nil
+						},
+					},
+					{
+						Config: second.render(f.server.URL),
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction("openvicloud_function.f", plancheck.ResourceActionUpdate),
+							plancheck.ExpectUnknownValue("openvicloud_function.f", tfjsonpath.New("version_number")),
+						}},
+						Check: resource.ComposeTestCheckFunc(
+							resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "2"),
+							func(s *terraform.State) error {
+								if got := s.RootModule().Resources["openvicloud_function.f"].Primary.ID; got != id {
+									return fmt.Errorf("the function was replaced: id %s, was %s", got, id)
+								}
+								return nil
+							},
+							checkFake(func() error {
+								if len(f.creates) != 1 || len(f.deletes) != 0 || len(f.uploads) != 2 || len(f.deploys) != 2 {
+									return fmt.Errorf("creates %d, deletes %d, uploads %d, deploys %d", len(f.creates), len(f.deletes), len(f.uploads), len(f.deploys))
+								}
+								if f.deploys[1] != "a0000000-0000-4000-8000-000000000002" {
+									return fmt.Errorf("the second deploy is of %s, not of the second upload", f.deploys[1])
+								}
+								if name == "source_code_hash" && !bytes.Equal(f.uploads[1].code, tinyZip(t, "v2")) {
+									return fmt.Errorf("the new version did not carry the new zip")
+								}
+								return nil
+							}),
+						),
+					},
+				},
+			})
+		})
+	}
+}
+
+// The name of the file alone, with the same hash, does not change the code: the file name is only recorded.
+func TestFunction_AChangedFilenameWithTheSameHash_IsRecordedWithoutANewVersion(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	other, _ := writeZip(t, "v1")
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: newFunctionCfg(path, hash).render(f.server.URL)},
+			{
+				Config: newFunctionCfg(other, hash).render(f.server.URL),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("openvicloud_function.f", plancheck.ResourceActionUpdate),
+					// No version is coming: the plan shows the number it has, not "known after apply".
+					plancheck.ExpectKnownValue("openvicloud_function.f", tfjsonpath.New("version_number"), knownvalue.Int64Exact(1)),
+				}},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "1"),
+					checkFake(func() error {
+						if len(f.uploads) != 1 || len(f.deploys) != 1 {
+							return fmt.Errorf("uploads %d, deploys %d", len(f.uploads), len(f.deploys))
+						}
+						return nil
+					}),
+				),
+			},
+		},
+	})
+}
+
+func TestFunction_AChangedName_ReplacesTheFunction(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	first := newFunctionCfg(path, hash)
+	second := first
+	second.name = "goodbye"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: first.render(f.server.URL)},
+			{
+				Config:           second.render(f.server.URL),
+				ConfigPlanChecks: action(plancheck.ResourceActionReplace),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "1"),
+					checkFake(func() error {
+						if len(f.creates) != 2 || len(f.deletes) != 1 || len(f.uploads) != 2 {
+							return fmt.Errorf("creates %d, deletes %d, uploads %d", len(f.creates), len(f.deletes), len(f.uploads))
+						}
+						return nil
+					}),
+				),
+			},
+		},
+	})
+}
+
+// A function the API now says is Deleted is gone: the plan creates it again (read-desired).
+func TestFunction_TheApiSaysDeleted_IsRecreated(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: cfg.render(f.server.URL)},
+			{
+				PreConfig:        f.markDeleted,
+				Config:           cfg.render(f.server.URL),
+				ConfigPlanChecks: action(plancheck.ResourceActionCreate),
+				Check: checkFake(func() error {
+					if len(f.creates) != 2 {
+						return fmt.Errorf("creates = %d", len(f.creates))
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}
+
+// A zip that cannot be uploaded is refused before the first request: no function is left behind.
+func TestFunction_ZipTooLargeOrMissing_FailsBeforeAnyRequest(t *testing.T) {
+	large := filepath.Join(t.TempDir(), "large.zip")
+	file, err := os.Create(large)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = file.Truncate(50<<20 + 1); err != nil { // a sparse file: one byte over the 50 MiB the API takes
+		t.Fatal(err)
+	}
+	file.Close()
+	cases := map[string]struct{ filename, pattern string }{
+		"too large": {large, `52428801 bytes; the API takes a zip of at most 52428800 bytes`},
+		"missing":   {filepath.Join(t.TempDir(), "nothing.zip"), `cannot read the code zip`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeFunctionApi(t)
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{{
+					Config:      newFunctionCfg(c.filename, "x").render(f.server.URL),
+					ExpectError: regexp.MustCompile(`(?s)The code zip cannot be uploaded.*` + c.pattern),
+				}},
+			})
+			if f.requestCount() != 0 {
+				t.Fatalf("a request reached the API before the zip was checked: %v", f.requests)
+			}
+		})
+	}
+}
+
+// Several function clusters and no cluster_id: the create stops and asks, before it makes a function.
+func TestFunction_SeveralFunctionClustersAndNoClusterId_AsksForIt(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	f.clusters = []string{"fn-a", "fn-b"}
+	path, hash := writeZip(t, "v1")
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{
+				Config:      newFunctionCfg(path, hash).render(f.server.URL),
+				ExpectError: regexp.MustCompile(`(?s)there are 2 function clusters \(fn-a,\s+fn-b\):\s+set\s+cluster_id`),
+			},
+			{
+				Config: func() string { c := newFunctionCfg(path, hash); c.cluster = "fn-b"; return c.render(f.server.URL) }(),
+				Check: checkFake(func() error {
+					if len(f.creates) != 1 || f.creates[0]["clusterId"] != "fn-b" {
+						return fmt.Errorf("creates = %v", f.creates)
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}
+
+// A deploy that gives up leaves the function where it was with the reason on it: the create fails with that reason.
+func TestFunction_ADeployThatFails_IsAnErrorWithTheReason(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	f.deployFailure = "revision hello-00001 is not Ready"
+	path, hash := writeZip(t, "v1")
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config:      newFunctionCfg(path, hash).render(f.server.URL),
+			ExpectError: regexp.MustCompile(`(?s)Deploying the function failed.*the function was not deployed, it is\s+Inactive:\s+revision\s+hello-00001\s+is\s+not\s+Ready`),
+		}},
+	})
+}
+
+// Another version deployed from outside Terraform (the CLI, the portal) shows as a diff, and the apply deploys a new
+// version with the configured values.
+func TestFunction_AVersionDeployedFromOutside_IsPutBack(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	cfg.extra = "memory_mib = 256"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: cfg.render(f.server.URL)},
+			{
+				PreConfig: func() {
+					for id := range f.functions {
+						f.deployOutside(id, map[string]any{"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(1024), "timeoutSeconds": float64(30)})
+					}
+				},
+				Config:           cfg.render(f.server.URL),
+				ConfigPlanChecks: action(plancheck.ResourceActionUpdate),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("openvicloud_function.f", "memory_mib", "256"),
+					resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "3"),
+				),
+			},
+		},
+	})
+}
+
+// The API never returns the zip: an imported function only records the configured file and hash, it does not upload
+// (read-desired). The configuration it does return is compared.
+func TestFunction_Imported_IsRecordedInPlace_WithoutUploading(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	id := f.seedFunction("hello", map[string]any{
+		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(128), "timeoutSeconds": float64(30),
+		"env": map[string]any{"A": "1"},
+	})
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	cfg.extra = `environment = { A = "1" }`
+	config := fmt.Sprintf("import {\n  to = openvicloud_function.f\n  id = %q\n}\n", id) + cfg.render(f.server.URL)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config:           config,
+			ConfigPlanChecks: action(plancheck.ResourceActionUpdate),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr("openvicloud_function.f", "id", id),
+				resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "1"),
+				checkFake(func() error {
+					if len(f.uploads) != 0 || len(f.deploys) != 0 {
+						return fmt.Errorf("the import uploaded: %d uploads, %d deploys", len(f.uploads), len(f.deploys))
+					}
+					return nil
+				}),
+			),
+		}},
+	})
+}
+
+// A function that pins `tostring(secret.version)` gets a new version when the secret's value rotates: the one apply
+// adds the secret version and uploads and deploys the function version that names it.
+func TestFunction_PinningTheSecretResourcesVersion_APlannedRotationMakesANewFunctionVersion(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	config := func(value string) string {
+		cfg := newFunctionCfg(path, hash)
+		cfg.extra = `secret_environment = { DB = { secret = openvicloud_function_secret.s.name, version = tostring(openvicloud_function_secret.s.version) } }`
+		secret := fmt.Sprintf("resource \"openvicloud_function_secret\" \"s\" {\n  name  = \"DB_PASSWORD\"\n  value = %q\n}\n", value)
+		return secret + cfg.render(f.server.URL)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: config("one")},
+			{
+				Config: config("two"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("openvicloud_function.f", plancheck.ResourceActionUpdate),
+				}},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "2"),
+					checkFake(func() error {
+						secrets := f.uploads[1].config["secrets"].(map[string]any)["DB"].(map[string]any)
+						if len(f.uploads) != 2 || secrets["version"] != float64(2) {
+							return fmt.Errorf("the second version names %v", secrets)
+						}
+						return nil
+					}),
+				),
+			},
+		},
+	})
+}

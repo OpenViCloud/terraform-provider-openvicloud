@@ -17,9 +17,18 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// pythonRuntime is the first Python runtime the API lists.
+// pythonRuntime is the first Python runtime the API lists. An OpenViCloud with no function cluster (prd) or with no
+// Python runtime cannot run this test: it is skipped there, not failed.
 func pythonRuntime(t *testing.T) string {
-	response, err := oracle(t).TitanInfrastructureEndpointsCatalogListFunctionRuntimesEndpointWithResponse(context.Background())
+	client := oracle(t)
+	clusters, err := client.TitanInfrastructureEndpointsCatalogListFunctionClustersEndpointWithResponse(context.Background())
+	if err != nil || clusters.JSON200 == nil {
+		t.Fatalf("listing the function clusters: %v", err)
+	}
+	if len(*clusters.JSON200) == 0 {
+		t.Skip("this OpenViCloud has no function cluster (GET /v1/function-clusters is empty): nothing to deploy a function to")
+	}
+	response, err := client.TitanInfrastructureEndpointsCatalogListFunctionRuntimesEndpointWithResponse(context.Background())
 	if err != nil || response.JSON200 == nil {
 		t.Fatalf("listing the function runtimes: %v", err)
 	}
@@ -28,7 +37,7 @@ func pythonRuntime(t *testing.T) string {
 			return *runtime.Name
 		}
 	}
-	t.Fatal("the API lists no Python runtime")
+	t.Skip("this OpenViCloud lists no Python runtime (GET /v1/function-runtimes)")
 	return ""
 }
 

@@ -55,7 +55,7 @@ func TestCheckCode_50MiBPasses_OneByteMoreIsRefused_EmptyAndMissingToo(t *testin
 func TestMultipartBody_IsTheConfigPartThenTheCodePart(t *testing.T) {
 	code := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04, 0x00, 0xff}, 100000) // 600 kB, binary
 	path := writeFile(t, 0, code)
-	body, contentType := multipartBody([]byte(`{"runtime":"go"}`), path)
+	body, contentType := multipartBody(newBoundary(), []byte(`{"runtime":"go"}`), path)
 	defer body.Close()
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType != "multipart/form-data" {
@@ -85,7 +85,7 @@ func TestMultipartBody_IsTheConfigPartThenTheCodePart(t *testing.T) {
 // A reader that stops early (the server answered 413 before reading it all) must not leave the writer blocked.
 func TestMultipartBody_ClosedEarly_EndsTheWriter(t *testing.T) {
 	path := writeFile(t, 8<<20, nil)
-	body, _ := multipartBody([]byte(`{}`), path)
+	body, _ := multipartBody(newBoundary(), []byte(`{}`), path)
 	buffer := make([]byte, 10)
 	if _, err := body.Read(buffer); err != nil {
 		t.Fatal(err)
@@ -146,5 +146,39 @@ func TestUpload_LostAnswerIsSentAgainWithTheSameKey_AndOutlastsTheDefaultDeadlin
 	}
 	if len(received) != 2 || !bytes.Equal(received[0], code) || !bytes.Equal(received[1], code) {
 		t.Fatalf("the zip did not arrive whole both times")
+	}
+}
+
+// A send again carries the very same bytes: the control plane's Idempotency middleware signs the raw request, so a
+// body with another multipart boundary answers IDEMPOTENCY_KEY_REUSED instead of the first answer.
+func TestUpload_EveryAttemptSendsByteIdenticalBytes(t *testing.T) {
+	code := bytes.Repeat([]byte("zip"), 1000)
+	var bodies [][]byte
+	var types []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, raw)
+		types = append(types, r.Header.Get("Content-Type"))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"versionId":"v1"}`))
+	}))
+	defer server.Close()
+	client, err := api.New(server.URL, "ovc_token", "test", &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := upload(context.Background(), client, func(time.Duration) {}, "fn", api.UploadFunctionVersionConfig{}, writeFile(t, 0, code))
+
+	if err != nil || id != "v1" {
+		t.Fatalf("id = %q, err = %v", id, err)
+	}
+	if len(bodies) != 2 || !bytes.Equal(bodies[0], bodies[1]) || types[0] != types[1] {
+		t.Fatalf("the attempts differ: %d bodies, content types %q", len(bodies), types)
 	}
 }

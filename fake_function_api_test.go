@@ -21,6 +21,7 @@ type fakeFunctionApi struct {
 	server    *httptest.Server
 	requests  []string
 	clusters  []string
+	runtimes  []string // names GET /v1/function-runtimes lists
 	secrets   map[string]*fakeSecret
 	secretUse map[string]string // secret name -> the message of the 409 a delete gets
 	functions map[string]*fakeFunction
@@ -38,6 +39,7 @@ type fakeFunctionApi struct {
 	deployPolls     int    // GETs of a function after a deploy that still say Deploying
 	deployFailure   string // when set, a deploy gives up with this reason
 	getsAfterDeploy int
+	refused         int // deploys and deletes answered 422 INVALID_STATUS because the function was Deploying
 }
 
 type fakeSecret struct{ values []string }
@@ -47,6 +49,7 @@ type fakeFunction struct {
 	running                   string
 	reason                    string
 	pollsLeft                 int
+	busy                      int // GETs that still say Deploying; a deploy or a delete meanwhile is refused with 422
 	versions                  []*fakeVersion
 }
 
@@ -78,6 +81,7 @@ func newFakeFunctionApi(t *testing.T) *fakeFunctionApi {
 		}
 	}
 	mux.HandleFunc("GET /v1/function-clusters", logged(f.listClusters))
+	mux.HandleFunc("GET /v1/function-runtimes", logged(f.listRuntimes))
 	mux.HandleFunc("POST /v1/tenant/function-secrets", logged(f.createSecret))
 	mux.HandleFunc("POST /v1/tenant/function-secrets/{name}/versions", logged(f.addSecretVersion))
 	mux.HandleFunc("GET /v1/tenant/function-secrets", logged(f.listSecrets))
@@ -141,6 +145,14 @@ func (f *fakeFunctionApi) listClusters(w http.ResponseWriter, r *http.Request) {
 	list := []map[string]string{}
 	for _, id := range f.clusters {
 		list = append(list, map[string]string{"id": id, "name": id})
+	}
+	writeJson(w, http.StatusOK, list)
+}
+
+func (f *fakeFunctionApi) listRuntimes(w http.ResponseWriter, r *http.Request) {
+	list := []map[string]string{}
+	for _, name := range f.runtimes {
+		list = append(list, map[string]string{"name": name})
 	}
 	writeJson(w, http.StatusOK, list)
 }
@@ -258,7 +270,10 @@ func (f *fakeFunctionApi) getFunction(w http.ResponseWriter, r *http.Request) {
 		f.getsAfterDeploy++
 	}
 	status := fn.status
-	if fn.pollsLeft > 0 {
+	if fn.busy > 0 {
+		fn.busy--
+		status = "Deploying"
+	} else if fn.pollsLeft > 0 {
 		fn.pollsLeft--
 		status = "Deploying"
 	}
@@ -279,6 +294,11 @@ func (f *fakeFunctionApi) deleteFunction(w http.ResponseWriter, r *http.Request)
 	fn, ok := f.functions[r.PathValue("id")]
 	if !ok {
 		problem(w, http.StatusNotFound, "FUNCTION_NOT_FOUND", "Function not found.")
+		return
+	}
+	if fn.busy > 0 {
+		f.refused++
+		problem(w, http.StatusUnprocessableEntity, "INVALID_STATUS", "The function is Deploying.")
 		return
 	}
 	fn.status = "Deleted"
@@ -387,6 +407,11 @@ func (f *fakeFunctionApi) deploy(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "VALIDATION_ERROR", "bad body")
 		return
 	}
+	if fn.busy > 0 {
+		f.refused++
+		problem(w, http.StatusUnprocessableEntity, "INVALID_STATUS", "The function is Deploying.")
+		return
+	}
 	for _, v := range fn.versions {
 		if v.id == body.VersionId {
 			f.deploys = append(f.deploys, body.VersionId)
@@ -431,4 +456,21 @@ func (f *fakeFunctionApi) markDeleted() {
 	for _, fn := range f.functions {
 		fn.status = "Deleted"
 	}
+}
+
+// stayDeploying makes every function answer Deploying to its next n GETs (a deploy from the portal, an apply that was
+// interrupted): until then a deploy or a delete of it is refused with 422 INVALID_STATUS, as the API does.
+func (f *fakeFunctionApi) stayDeploying(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, fn := range f.functions {
+		fn.busy = n
+	}
+}
+
+// refusals is how many deploys and deletes the API refused because the function was Deploying.
+func (f *fakeFunctionApi) refusals() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refused
 }

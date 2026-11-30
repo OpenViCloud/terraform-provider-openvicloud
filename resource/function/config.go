@@ -115,17 +115,45 @@ func uploadConfig(ctx context.Context, m model) (api.UploadFunctionVersionConfig
 
 // needsNewVersion reports whether applying plan over state uploads and deploys a version: the code changed (the hash;
 // the file name when no hash is set) or any of the configuration a version carries. A state with no file name is an
-// imported function: the API never returns the zip, so the configured code is only recorded, as the design's
-// read-desired rule has it for values the API never returns.
+// imported function: the API never returns the zip, so the configured code is only recorded, as
+// titan-ops features/terraform-provider/design.md#read-desired has it for values the API never returns; for the same
+// reason a planned "latest" of a secret equals the number the API resolved for that secret (it is no newer version).
 func needsNewVersion(plan, state model) bool {
 	imported := state.Filename.IsNull()
+	secretsChanged := !plan.SecretEnvironment.Equal(state.SecretEnvironment)
+	if imported && secretsChanged {
+		secretsChanged = !sameSecretsOfAnImport(plan.SecretEnvironment, state.SecretEnvironment)
+	}
 	codeChanged := !imported && (!plan.SourceCodeHash.Equal(state.SourceCodeHash) ||
 		(plan.SourceCodeHash.IsNull() && !plan.Filename.Equal(state.Filename)))
 	return codeChanged ||
 		!plan.Runtime.Equal(state.Runtime) || !plan.Handler.Equal(state.Handler) ||
 		!plan.MemoryMib.Equal(state.MemoryMib) || !plan.TimeoutSeconds.Equal(state.TimeoutSeconds) ||
 		!plan.Schedule.Equal(state.Schedule) || !plan.Environment.Equal(state.Environment) ||
-		!plan.SecretEnvironment.Equal(state.SecretEnvironment)
+		secretsChanged
+}
+
+// sameSecretsOfAnImport compares a planned secret_environment with the one an import read: the same variables naming
+// the same secrets, each version equal or planned as "latest".
+func sameSecretsOfAnImport(plan, state types.Map) bool {
+	if plan.IsNull() != state.IsNull() || plan.IsUnknown() || state.IsUnknown() || len(plan.Elements()) != len(state.Elements()) {
+		return false
+	}
+	for name, value := range plan.Elements() {
+		planned, ok := value.(types.Object)
+		if !ok {
+			return false
+		}
+		pinned, ok := state.Elements()[name].(types.Object)
+		if !ok || !planned.Attributes()["secret"].Equal(pinned.Attributes()["secret"]) {
+			return false
+		}
+		version := planned.Attributes()["version"]
+		if !version.Equal(types.StringValue(latest)) && !version.Equal(pinned.Attributes()["version"]) {
+			return false
+		}
+	}
+	return true
 }
 
 // fillFromVersion copies into the model the configuration of the version that runs, so a change made outside

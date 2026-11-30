@@ -41,11 +41,20 @@ func CheckCode(filename string) error {
 	return nil
 }
 
+// newBoundary is a random multipart boundary. An upload draws it once: every attempt sends the same boundary, so the
+// same bytes.
+func newBoundary() string { return multipart.NewWriter(io.Discard).Boundary() }
+
 // multipartBody streams the upload (the `config` JSON part, then the `code` zip) through a pipe, so the zip is never
-// held in memory. The reader's Close ends the writer.
-func multipartBody(config []byte, filename string) (io.ReadCloser, string) {
+// held in memory. The reader's Close ends the writer. The boundary is the caller's, so a repeated body is
+// byte-identical to the first.
+func multipartBody(boundary string, config []byte, filename string) (io.ReadCloser, string) {
 	reader, writer := io.Pipe()
 	form := multipart.NewWriter(writer)
+	if err := form.SetBoundary(boundary); err != nil {
+		writer.CloseWithError(err)
+		return reader, form.FormDataContentType()
+	}
 	go func() {
 		err := writeParts(form, config, filename)
 		if err == nil {
@@ -84,16 +93,19 @@ func writeParts(form *multipart.Writer, config []byte, filename string) error {
 }
 
 // upload sends the zip and the configuration of one version and returns its id. Every send carries one
-// Idempotency-Key, so an upload whose answer was lost is sent again without making a second version.
+// Idempotency-Key and one multipart boundary, so an upload whose answer was lost is sent again with the same bytes
+// (the control plane's Idempotency middleware signs the raw request and refuses another body under the same key)
+// without making a second version.
 func upload(ctx context.Context, client *api.ClientWithResponses, sleep func(time.Duration), functionId string, config api.UploadFunctionVersionConfig, filename string) (string, error) {
 	configJSON, err := json.Marshal(config)
 	if err != nil {
 		return "", err
 	}
+	boundary := newBoundary()
 	return api.SendCreate(sleep, func(key string) (*string, *http.Response, []byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 		defer cancel()
-		body, contentType := multipartBody(configJSON, filename)
+		body, contentType := multipartBody(boundary, configJSON, filename)
 		defer body.Close()
 		params := &api.TitanInfrastructureEndpointsFunctionUploadFunctionVersionEndpointParams{IdempotencyKey: key}
 		response, err := client.TitanInfrastructureEndpointsFunctionUploadFunctionVersionEndpointWithBodyWithResponse(ctx, functionId, params, contentType, body)

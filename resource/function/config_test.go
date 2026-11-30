@@ -209,3 +209,34 @@ func TestFillFromVersion_NoVariablesAndNoSecrets_LeavesNullAsNull_AndClearsWhatI
 		t.Fatalf("variables that are gone stayed: %v, %v", gone.Environment, gone.SecretEnvironment)
 	}
 }
+
+// An imported state holds the secret versions the API resolved (numbers); the configured "latest" for the same secret
+// is the same thing, so it makes no version. Another secret, or another number, still does.
+func TestNeedsNewVersion_ImportedPinnedSecret_EqualsPlannedLatestOfTheSameSecret(t *testing.T) {
+	imported := baseModel()
+	imported.Filename, imported.SourceCodeHash = types.StringNull(), types.StringNull()
+	imported.SecretEnvironment = refs("S", "DB", "3")
+	plan := func(triples ...string) model { m := baseModel(); m.SecretEnvironment = refs(triples...); return m }
+
+	if needsNewVersion(plan("S", "DB", "latest"), imported) {
+		t.Error("latest of the pinned secret makes a version after an import")
+	}
+	if needsNewVersion(plan("S", "DB", "3"), imported) {
+		t.Error("the same number makes a version after an import")
+	}
+	if !needsNewVersion(plan("S", "DB", "2"), imported) {
+		t.Error("another number makes no version")
+	}
+	if !needsNewVersion(plan("S", "OTHER", "latest"), imported) {
+		t.Error("another secret makes no version")
+	}
+	if !needsNewVersion(plan("S", "DB", "latest", "T", "DB", "latest"), imported) {
+		t.Error("an added entry makes no version")
+	}
+	// Only an import is read this way: a function Terraform made keeps latest != a number.
+	managed := baseModel()
+	managed.SecretEnvironment = refs("S", "DB", "3")
+	if !needsNewVersion(plan("S", "DB", "latest"), managed) {
+		t.Error("a managed function's latest vs 3 makes no version")
+	}
+}

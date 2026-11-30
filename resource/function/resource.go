@@ -124,17 +124,17 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			},
 			"runtime": schema.StringAttribute{
 				Required:    true,
-				Description: "The runtime, as the portal lists it (for example python3.12). A change uploads a new version; it does not replace the function.",
+				Description: "The runtime, as the portal lists it (for example `python3.15`). A change uploads a new version; it does not replace the function.",
 			},
 			"handler": schema.StringAttribute{
 				Optional:    true,
-				Description: "Python and Node.js: the file and function, <path>.<function> (for example app.handler). Go has no handler.",
-				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
+				Description: "Python and Node.js: the file and function, `<path>.<function>` (for example `app.handler`). Go has no handler.",
+				Validators:  []validator.String{handlerName{}},
 			},
 			"memory_mib": schema.Int32Attribute{
 				Optional: true, Computed: true, Default: int32default.StaticInt32(128),
 				Description: "Memory of an instance in MiB, 128 to 2048 in steps of 128; the CPU follows the memory. Defaults to 128.",
-				Validators:  []validator.Int32{int32validator.Between(128, 2048)},
+				Validators:  []validator.Int32{int32validator.Between(128, 2048), multipleOf{128}},
 			},
 			"timeout_seconds": schema.Int32Attribute{
 				Optional: true, Computed: true, Default: int32default.StaticInt32(30),
@@ -144,12 +144,13 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			"schedule": schema.StringAttribute{
 				Optional:    true,
 				Description: "A cron schedule of five fields, in UTC, at most once a minute; the function is also called on it.",
-				Validators:  []validator.String{stringvalidator.LengthAtLeast(1)},
+				Validators:  []validator.String{cronFields{}},
 			},
 			"environment": schema.MapAttribute{
 				ElementType: types.StringType, Optional: true,
 				Description: "Environment variables of the version, in plain text: the API returns them as they are. Put credentials in secret_environment. " +
-					"Names are letters, digits and underscores; TITAN_*, PORT and the names Knative sets are reserved.",
+					"The values are stored in the Terraform state and shown in plans: use `secret_environment` for anything secret. " +
+					"Names are letters, digits and underscores; `TITAN_*`, `PORT` and the names Knative sets are reserved.",
 				Validators: []validator.Map{mapvalidator.KeysAre(envNames{})},
 			},
 			"secret_environment": schema.MapNestedAttribute{
@@ -181,11 +182,11 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			},
 			"url": schema.StringAttribute{
 				Computed: true, PlanModifiers: keep,
-				Description: "The address of the function once it is deployed; empty when the API has no function domain.",
+				Description: "The address of the function once it is deployed; null when the API has no function domain.",
 			},
 			"version_number": schema.Int32Attribute{
 				Computed:    true,
-				Description: "The number of the version this resource last deployed (1, 2, 3, …).",
+				Description: "The number of the version that runs (1, 2, 3, …). Every read sets it to the running version, also one deployed from outside Terraform.",
 			},
 		},
 	}
@@ -279,15 +280,10 @@ func (r *function) deploy(ctx context.Context, id string, plan model) (*api.Func
 		return nil, 0, errors.New(diags.Errors()[0].Detail())
 	}
 	// A deploy while another waits is refused: wait it out (an apply interrupted, a deploy from the portal).
-	err := wait.Until(ctx, realClock, timeout, interval, func(ctx context.Context) (bool, error) {
-		found, _, err := r.get(ctx, id)
-		if err != nil {
-			return false, nil
-		}
-		return Deployable(*found)
-	})
+	var last lastAnswer
+	err := wait.Until(ctx, realClock, timeout, interval, r.pollDeployable(id, &last))
 	if err != nil {
-		return nil, 0, fmt.Errorf("waiting for the function's pending deploy: %w", err)
+		return nil, 0, fmt.Errorf("waiting for the function's pending deploy: %w", last.timeout(err))
 	}
 	versionId, err := upload(ctx, r.client, time.Sleep, id, config, plan.Filename.ValueString())
 	if err != nil {
@@ -304,16 +300,10 @@ func (r *function) deploy(ctx context.Context, id string, plan model) (*api.Func
 		return nil, 0, fmt.Errorf("deploying version %s: %w", versionId, err)
 	}
 	var found *api.FunctionQueryResult
-	err = wait.Until(ctx, realClock, timeout, interval, func(ctx context.Context) (bool, error) {
-		current, _, err := r.get(ctx, id)
-		if err != nil {
-			return false, nil
-		}
-		found = current
-		return Deployed(*current, versionId)
-	})
+	last = lastAnswer{}
+	err = wait.Until(ctx, realClock, timeout, interval, r.pollDeployed(id, versionId, &found, &last))
 	if err != nil {
-		return nil, 0, fmt.Errorf("waiting for the version to run: %w", err)
+		return nil, 0, fmt.Errorf("waiting for the version to run: %w", last.timeout(err))
 	}
 	all, err := r.versions(ctx, id)
 	if err != nil {
@@ -405,8 +395,9 @@ func (r *function) Read(ctx context.Context, req resource.ReadRequest, resp *res
 	state.Name = textOf(found.Name)
 	state.ClusterId = textOf(found.ClusterId)
 	state.Url = textOf(found.Url)
-	// The status is observed state and stays out of state (design: read-desired). The configuration of the version that
-	// runs is what someone chose, so it is compared: a version deployed from elsewhere shows as a diff.
+	// The status is observed state and stays out of state (titan-ops features/terraform-provider/design.md#read-desired).
+	// The configuration of the version that runs is what someone chose, so it is compared: a version deployed from
+	// elsewhere shows as a diff.
 	if found.RunningVersionId != nil {
 		all, err := r.versions(ctx, id)
 		if err != nil {
@@ -459,16 +450,12 @@ func (r *function) Delete(ctx context.Context, req resource.DeleteRequest, resp 
 	}
 	id := state.Id.ValueString()
 	// The API refuses a delete while a deploy waits (an apply interrupted, a create that timed out): wait it out first,
-	// so destroy and replace work on a tainted function. A function that is already gone is not waited for.
-	err := wait.Until(ctx, realClock, timeout, interval, func(ctx context.Context) (bool, error) {
-		response, err := r.client.TitanInfrastructureEndpointsFunctionGetFunctionEndpointWithResponse(ctx, id)
-		if err != nil {
-			return false, nil
-		}
-		return response.JSON200 == nil || Deletable(*response.JSON200), nil
-	})
+	// so destroy and replace work on a tainted function. Only a 404 (already gone) skips the wait; any other answer that is
+	// not the function is tried again until the deadline.
+	var last lastAnswer
+	err := wait.Until(ctx, realClock, timeout, interval, r.pollDeletable(id, &last))
 	if err != nil {
-		resp.Diagnostics.AddError("Waiting for the function's pending deploy failed", err.Error())
+		resp.Diagnostics.AddError("Waiting for the function's pending deploy failed", last.timeout(err).Error())
 		return
 	}
 	response, err := r.client.TitanInfrastructureEndpointsFunctionDeleteFunctionEndpointWithResponse(ctx, id)
@@ -483,15 +470,10 @@ func (r *function) Delete(ctx context.Context, req resource.DeleteRequest, resp 
 		resp.Diagnostics.AddError("Deleting the function failed", api.Explain(api.ProblemOf(response.HTTPResponse, response.Body)))
 		return
 	}
-	err = wait.Until(ctx, realClock, timeout, interval, func(ctx context.Context) (bool, error) {
-		response, err := r.client.TitanInfrastructureEndpointsFunctionGetFunctionEndpointWithResponse(ctx, id)
-		if err != nil {
-			return false, nil
-		}
-		return Gone(response.StatusCode(), response.JSON200)
-	})
+	last = lastAnswer{}
+	err = wait.Until(ctx, realClock, timeout, interval, r.pollGone(id, &last))
 	if err != nil {
-		resp.Diagnostics.AddError("Waiting for the function to be deleted failed", err.Error())
+		resp.Diagnostics.AddError("Waiting for the function to be deleted failed", last.timeout(err).Error())
 	}
 }
 

@@ -307,7 +307,8 @@ func TestFunction_AChangedName_ReplacesTheFunction(t *testing.T) {
 	})
 }
 
-// A function the API now says is Deleted is gone: the plan creates it again (read-desired).
+// A function the API now says is Deleted is gone: the plan creates it again
+// (titan-ops features/terraform-provider/design.md#read-desired).
 func TestFunction_TheApiSaysDeleted_IsRecreated(t *testing.T) {
 	f := newFakeFunctionApi(t)
 	path, hash := writeZip(t, "v1")
@@ -431,7 +432,7 @@ func TestFunction_AVersionDeployedFromOutside_IsPutBack(t *testing.T) {
 }
 
 // The API never returns the zip: an imported function only records the configured file and hash, it does not upload
-// (read-desired). The configuration it does return is compared.
+// (titan-ops features/terraform-provider/design.md#read-desired). The configuration it does return is compared.
 func TestFunction_Imported_IsRecordedInPlace_WithoutUploading(t *testing.T) {
 	f := newFakeFunctionApi(t)
 	id := f.seedFunction("hello", map[string]any{
@@ -494,4 +495,175 @@ func TestFunction_PinningTheSecretResourcesVersion_APlannedRotationMakesANewFunc
 			},
 		},
 	})
+}
+
+// A value the API would refuse is refused at plan, before any request (titan-ops features/ovc-function/design.md#function-surfaces
+// lists the limits): not after a created function and an uploaded zip.
+func TestFunction_ConfigTheApiWouldRefuse_FailsAtPlanWithoutAnyRequest(t *testing.T) {
+	cases := map[string]struct {
+		change  func(c *functionCfg)
+		pattern string
+	}{
+		"memory not a step of 128":      {func(c *functionCfg) { c.extra = "memory_mib = 200" }, `(?s)memory_mib.*multiple\s+of\s+128`},
+		"handler without a dot":         {func(c *functionCfg) { c.handler = "handler" }, `(?s)Invalid\s+handler`},
+		"handler with an empty part":    {func(c *functionCfg) { c.handler = "app..handler" }, `(?s)Invalid\s+handler`},
+		"handler starting with a digit": {func(c *functionCfg) { c.handler = "1app.handler" }, `(?s)Invalid\s+handler`},
+		"handler too long":              {func(c *functionCfg) { c.handler = "app." + strings.Repeat("h", 125) }, `(?s)at\s+most\s+128`},
+		"schedule of four fields":       {func(c *functionCfg) { c.extra = `schedule = "* * * *"` }, `(?s)Invalid\s+schedule`},
+		"schedule of six fields":        {func(c *functionCfg) { c.extra = `schedule = "0 * * * * *"` }, `(?s)Invalid\s+schedule`},
+		"a name in both environments": {func(c *functionCfg) {
+			c.extra = "environment = { DB = \"x\" }\n  secret_environment = { DB = { secret = \"S\" } }"
+		}, `(?s)DB.*both\s+environment\s+and\s+secret_environment`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeFunctionApi(t)
+			cfg := newFunctionCfg(filepath.Join(t.TempDir(), "nothing.zip"), "x")
+			c.change(&cfg)
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps:                    []resource.TestStep{{Config: cfg.render(f.server.URL), ExpectError: regexp.MustCompile(c.pattern)}},
+			})
+			if f.requestCount() != 0 {
+				t.Fatalf("a request reached the API before the plan refused the config: %v", f.requests)
+			}
+		})
+	}
+}
+
+// The limits are the API's, not stricter: the edges and a dotted path pass the plan.
+func TestFunction_ConfigAtTheEdgesOfTheLimits_IsPlanned(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	cfg.handler = "pkg.sub.Handler_1"
+	cfg.extra = "memory_mib = 2048\n  schedule = \"  0   */2 * * 1-5 \"\n  environment = { A = \"1\" }\n  secret_environment = { B = { secret = \"S\" } }"
+	f.secrets["S"] = &fakeSecret{values: []string{"a"}}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps:                    []resource.TestStep{{Config: cfg.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},
+	})
+	long := newFunctionCfg(path, hash)
+	long.handler = "a." + strings.Repeat("h", 126)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps:                    []resource.TestStep{{Config: long.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},
+	})
+}
+
+// An import only records (the docs say so) also for a function that has a secret_environment entry: the API resolved
+// "latest" to a number, and the configured "latest" of the same secret is not a change.
+func TestFunction_ImportedWithASecretEnvironment_IsRecordedWithoutANewVersion(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	f.secrets["DB_PASSWORD"] = &fakeSecret{values: []string{"a", "b"}}
+	id := f.seedFunction("hello", map[string]any{
+		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(128), "timeoutSeconds": float64(30),
+		"secrets": map[string]any{"DB": map[string]any{"secret": "DB_PASSWORD", "version": float64(2)}},
+	})
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	cfg.extra = `secret_environment = { DB = { secret = "DB_PASSWORD" } }`
+	config := fmt.Sprintf("import {\n  to = openvicloud_function.f\n  id = %q\n}\n", id) + cfg.render(f.server.URL)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config:           config,
+			ConfigPlanChecks: action(plancheck.ResourceActionUpdate),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "1"),
+				resource.TestCheckResourceAttr("openvicloud_function.f", "secret_environment.DB.version", "latest"),
+				checkFake(func() error {
+					if len(f.uploads) != 0 || len(f.deploys) != 0 {
+						return fmt.Errorf("the import uploaded: %d uploads, %d deploys", len(f.uploads), len(f.deploys))
+					}
+					return nil
+				}),
+			),
+		}},
+	})
+}
+
+// The API refuses a deploy while the function is Deploying (422 INVALID_STATUS): an update that meets such a function
+// waits until it is settled and then deploys.
+func TestFunction_UpdateOfAFunctionThatIsDeploying_WaitsBeforeItDeploys(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	first := newFunctionCfg(path, hash)
+	second := first
+	second.extra = "memory_mib = 256"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: first.render(f.server.URL)},
+			{
+				PreConfig: func() { f.stayDeploying(2) },
+				Config:    second.render(f.server.URL),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "2"),
+					checkFake(func() error {
+						if f.refusals() != 0 || len(f.deploys) != 2 {
+							return fmt.Errorf("the update did not wait: %d refusals, %d deploys", f.refusals(), len(f.deploys))
+						}
+						return nil
+					}),
+				),
+			},
+		},
+	})
+}
+
+// The same for a destroy: the delete of a function that is Deploying is refused, so the destroy waits first.
+func TestFunction_DestroyOfAFunctionThatIsDeploying_WaitsBeforeItDeletes(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy: func(*terraform.State) error {
+			if f.refusals() != 0 || len(f.deletes) != 1 {
+				return fmt.Errorf("the destroy did not wait: %d refusals, %d deletes", f.refusals(), len(f.deletes))
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{Config: cfg.render(f.server.URL)},
+			{
+				PreConfig: func() { f.stayDeploying(2) },
+				Config:    cfg.render(f.server.URL),
+				Destroy:   true,
+			},
+		},
+	})
+}
+
+// The acceptance test of functions skips, not fails, where it cannot run: prd has no function cluster, and the regression
+// module that runs every TestAcc there must not go red for it.
+func TestPythonRuntime_SkipsWithoutAFunctionClusterOrAPythonRuntime(t *testing.T) {
+	cases := map[string]struct {
+		clusters, runtimes []string
+		skipped            bool
+		want               string
+	}{
+		"no function cluster":  {nil, []string{"python3.15"}, true, ""},
+		"no Python runtime":    {[]string{"fn"}, []string{"go1.25", "node24"}, true, ""},
+		"a cluster and Python": {[]string{"fn"}, []string{"go1.25", "python3.15"}, false, "python3.15"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeFunctionApi(t)
+			f.clusters, f.runtimes = c.clusters, c.runtimes
+			t.Setenv("OPENVICLOUD_API_URL", f.server.URL)
+			t.Setenv("OPENVICLOUD_TOKEN", "ovc_unit_test")
+			var skipped bool
+			var got string
+			// t.Skip ends the goroutine of its test, so the verdict is read from a deferred call of a subtest.
+			passed := t.Run("pythonRuntime", func(t *testing.T) {
+				defer func() { skipped = t.Skipped() }()
+				got = pythonRuntime(t)
+			})
+			if !passed || skipped != c.skipped || got != c.want {
+				t.Fatalf("passed = %v, skipped = %v, runtime = %q", passed, skipped, got)
+			}
+		})
+	}
 }

@@ -247,7 +247,7 @@ func (r *vm) Update(ctx context.Context, req resource.UpdateRequest, resp *resou
 	// console_password only after an import or a provider upgrade, to be recorded.
 	if !plan.Name.Equal(state.Name) {
 		name := plan.Name.ValueString()
-		// stopTimeoutSeconds stays null: the provider does not manage it (design, Nợ), so only the name changes.
+		// stopTimeoutSeconds stays null: the provider does not manage it (titan-ops features/terraform-provider/design.md, table Nợ), so only the name changes.
 		response, err := r.client.TitanInfrastructureEndpointsVmUpdateVmEndpointWithResponse(ctx, state.Id.ValueString(),
 			api.UpdateVmBody{Name: &name})
 		if err != nil {

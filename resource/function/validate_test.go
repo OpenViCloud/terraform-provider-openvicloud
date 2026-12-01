@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -37,4 +39,26 @@ func TestCronFields_AcceptsWhatTheApiAccepts_RefusesWhatItRefuses(t *testing.T) 
 			t.Errorf("%q is accepted, the API refuses it", s)
 		}
 	}
+}
+
+// The sizes are the API's (titan-ops features/catalog/design.md#function-sizes): five, not every multiple of 128
+// between 128 and 2048. 384 is a multiple of 128 inside the range and is refused by the API.
+func TestMemorySize_AcceptsTheFiveSizesTheApiTakes_RefusesEveryOtherNumber(t *testing.T) {
+	for _, size := range []int32{128, 256, 512, 1024, 2048} {
+		if diags := validateMemory(t, size); diags.HasError() {
+			t.Errorf("%d MiB is a size the API takes, got %v", size, diags)
+		}
+	}
+	for _, size := range []int32{-128, 0, 127, 129, 200, 384, 640, 768, 1536, 1920, 2176, 4096} {
+		if diags := validateMemory(t, size); !diags.HasError() {
+			t.Errorf("%d MiB is not a size the API takes, but the plan accepts it", size)
+		}
+	}
+}
+
+func validateMemory(t *testing.T, size int32) diag.Diagnostics {
+	t.Helper()
+	resp := &validator.Int32Response{}
+	memorySizeValidator().ValidateInt32(context.Background(), validator.Int32Request{Path: path.Root("memory_mib"), ConfigValue: types.Int32Value(size)}, resp)
+	return resp.Diagnostics
 }

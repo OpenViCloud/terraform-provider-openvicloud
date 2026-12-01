@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int32validator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -17,24 +18,12 @@ const maxHandlerLength = 128
 // handlerPattern is the API's rule for a handler: dotted identifiers, at least two (file and function).
 var handlerPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$`)
 
-// multipleOf checks that a number is a whole number of steps (memory_mib: 128 to 2048 in steps of 128).
-type multipleOf struct{ step int32 }
+// memorySizesMiB are the sizes the API takes for a function (titan-ops features/catalog/design.md#function-sizes): five,
+// not every multiple of 128. The control plane keeps the same list as a constant of its domain, so a change there is a
+// change here; the plan refuses the other numbers instead of the API after a created function and an uploaded zip.
+var memorySizesMiB = []int32{128, 256, 512, 1024, 2048}
 
-func (v multipleOf) Description(ctx context.Context) string {
-	return fmt.Sprintf("a multiple of %d", v.step)
-}
-
-func (v multipleOf) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
-
-func (v multipleOf) ValidateInt32(ctx context.Context, req validator.Int32Request, resp *validator.Int32Response) {
-	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
-		return
-	}
-	if got := req.ConfigValue.ValueInt32(); got%v.step != 0 {
-		resp.Diagnostics.AddAttributeError(req.Path, "Invalid memory",
-			fmt.Sprintf("%d is not a multiple of %d: memory_mib goes in steps of %d MiB", got, v.step, v.step))
-	}
-}
+func memorySizeValidator() validator.Int32 { return int32validator.OneOf(memorySizesMiB...) }
 
 // handlerName checks a handler: dotted identifiers (the file's path and the function), at most 128 characters.
 type handlerName struct{}

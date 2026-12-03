@@ -557,6 +557,7 @@ func TestFunction_ConfigAtTheEdgesOfTheLimits_IsPlanned(t *testing.T) {
 	})
 	long := newFunctionCfg(path, hash)
 	long.handler = "a." + strings.Repeat("h", 126)
+	long.extra = "timeout_seconds = 300"
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		Steps:                    []resource.TestStep{{Config: long.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},

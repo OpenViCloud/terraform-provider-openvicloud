@@ -71,7 +71,7 @@ resource "openvicloud_function" "hello" {
 - `schedule` (String) A cron schedule of five fields separated by one space, in UTC, at most once a minute; the function is also called on it. Each field is `*` or numbers, ranges and steps within its bounds (minute 0-59, hour 0-23, day of month 1-31, month 1-12, day of week 0-6); no names or macros.
 - `secret_environment` (Attributes Map) Secrets (openvicloud_function_secret) delivered as environment variables, by variable name. A version is pinned when the new function version is uploaded: a later version of the secret reaches the function only when a new function version is deployed, so a rotation of the secret is not applied by itself. Set `version` to `tostring(openvicloud_function_secret.<name>.version)` to have the rotation plan a new function version. (see [below for nested schema](#nestedatt--secret_environment))
 - `source_code_hash` (String) Set it to `filebase64sha256(filename)` (or `data.archive_file.<name>.output_base64sha256`): a changed hash uploads the zip as a new version. Without it a changed zip is not noticed; only a changed filename is. After an import the state has none and the next apply only records it.
-- `timeout_seconds` (Number) How long one call may run, 1 to 300 seconds. Defaults to 30.
+- `timeout_seconds` (Number) How long one call may run, 15 to 300 seconds. The time a cold call or a cron run needs to start the instance counts against it. Defaults to 30.
 
 ### Read-Only
 

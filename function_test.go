@@ -97,7 +97,7 @@ func TestFunction_Create_UploadsTheZipAsMultipart_Deploys_AndWaitsForActive(t *t
 	cfg := newFunctionCfg(path, hash)
 	cfg.extra = `
   memory_mib      = 256
-  timeout_seconds = 10
+  timeout_seconds = 20
   schedule        = "*/5 * * * *"
   environment     = { LOG_LEVEL = "info" }
   secret_environment = {
@@ -127,7 +127,7 @@ func TestFunction_Create_UploadsTheZipAsMultipart_Deploys_AndWaitsForActive(t *t
 						return fmt.Errorf("upload key %q, type %q, config type %q", up.key, up.contentType, up.configType)
 					}
 					want := map[string]any{
-						"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(10),
+						"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(20),
 						"schedule": "*/5 * * * *", "env": map[string]any{"LOG_LEVEL": "info"},
 						// "latest" goes as the string, a pinned version as a number.
 						"secrets": map[string]any{
@@ -507,6 +507,9 @@ func TestFunction_ConfigTheApiWouldRefuse_FailsAtPlanWithoutAnyRequest(t *testin
 		"memory between two sizes":                    {func(c *functionCfg) { c.extra = "memory_mib = 200" }, `(?s)memory_mib.*one\s+of`},
 		"memory a multiple of 128 that is not a size": {func(c *functionCfg) { c.extra = "memory_mib = 384" }, `(?s)memory_mib.*one\s+of`},
 		"memory above the largest size":               {func(c *functionCfg) { c.extra = "memory_mib = 4096" }, `(?s)memory_mib.*one\s+of`},
+		"timeout one below the least":                 {func(c *functionCfg) { c.extra = "timeout_seconds = 14" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
+		"timeout of one second":                       {func(c *functionCfg) { c.extra = "timeout_seconds = 1" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
+		"timeout above the most":                      {func(c *functionCfg) { c.extra = "timeout_seconds = 301" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
 		"handler without a dot":                       {func(c *functionCfg) { c.handler = "handler" }, `(?s)Invalid\s+handler`},
 		"handler with an empty part":                  {func(c *functionCfg) { c.handler = "app..handler" }, `(?s)Invalid\s+handler`},
 		"handler starting with a digit":               {func(c *functionCfg) { c.handler = "1app.handler" }, `(?s)Invalid\s+handler`},
@@ -546,7 +549,7 @@ func TestFunction_ConfigAtTheEdgesOfTheLimits_IsPlanned(t *testing.T) {
 	path, hash := writeZip(t, "v1")
 	cfg := newFunctionCfg(path, hash)
 	cfg.handler = "pkg.sub.Handler_1"
-	cfg.extra = "memory_mib = 2048\n  schedule = \"0 */2 * * 1-5\"\n  environment = { A = \"1\" }\n  secret_environment = { B = { secret = \"S\" } }"
+	cfg.extra = "memory_mib = 2048\n  timeout_seconds = 15\n  schedule = \"0 */2 * * 1-5\"\n  environment = { A = \"1\" }\n  secret_environment = { B = { secret = \"S\" } }"
 	f.secrets["S"] = &fakeSecret{values: []string{"a"}}
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
@@ -554,6 +557,7 @@ func TestFunction_ConfigAtTheEdgesOfTheLimits_IsPlanned(t *testing.T) {
 	})
 	long := newFunctionCfg(path, hash)
 	long.handler = "a." + strings.Repeat("h", 126)
+	long.extra = "timeout_seconds = 300"
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		Steps:                    []resource.TestStep{{Config: long.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},

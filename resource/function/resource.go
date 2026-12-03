@@ -148,8 +148,8 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			},
 			"timeout_seconds": schema.Int32Attribute{
 				Optional: true, Computed: true, Default: int32default.StaticInt32(30),
-				Description: "How long one call may run, 1 to 300 seconds. Defaults to 30.",
-				Validators:  []validator.Int32{int32validator.Between(1, 300)},
+				Description: "How long one call may run, 15 to 300 seconds. The time a cold call or a cron run needs to start the instance counts against it. Defaults to 30.",
+				Validators:  []validator.Int32{int32validator.Between(15, 300)},
 			},
 			"schedule": schema.StringAttribute{
 				Optional:    true,

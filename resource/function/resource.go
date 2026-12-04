@@ -142,8 +142,8 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 				Validators:  []validator.String{handlerName{}},
 			},
 			"memory_mib": schema.Int32Attribute{
-				Optional: true, Computed: true, Default: int32default.StaticInt32(128),
-				Description: "Memory of an instance in MiB: one of 128, 256, 512, 1024 or 2048; the CPU follows the memory (1 vCPU for each GiB). Defaults to 128.",
+				Optional: true, Computed: true, Default: int32default.StaticInt32(256),
+				Description: "Memory of an instance in MiB: one of 256, 512, 1024 or 2048; the CPU follows the memory (1 vCPU for each GiB). Defaults to 256.",
 				Validators:  []validator.Int32{memorySizeValidator()},
 			},
 			"timeout_seconds": schema.Int32Attribute{

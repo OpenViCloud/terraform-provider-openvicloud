@@ -18,10 +18,11 @@ const maxHandlerLength = 128
 // handlerPattern is the API's rule for a handler: dotted identifiers, at least two (file and function).
 var handlerPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$`)
 
-// memorySizesMiB are the sizes the API takes for a function (titan-ops features/catalog/design.md#function-sizes): five,
-// not every multiple of 128. The control plane keeps the same list as a constant of its domain, so a change there is a
-// change here; the plan refuses the other numbers instead of the API after a created function and an uploaded zip.
-var memorySizesMiB = []int32{128, 256, 512, 1024, 2048}
+// memorySizesMiB are the sizes the API takes for a function (titan-ops features/catalog/design.md#function-sizes): four,
+// not every multiple of 128, and not 128 itself, a size once. The control plane keeps the same list as a constant of its
+// domain, so a change there is a change here; the plan refuses the other numbers instead of the API after a created
+// function and an uploaded zip.
+var memorySizesMiB = []int32{256, 512, 1024, 2048}
 
 func memorySizeValidator() validator.Int32 { return int32validator.OneOf(memorySizesMiB...) }
 

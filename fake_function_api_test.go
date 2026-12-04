@@ -433,7 +433,7 @@ func (f *fakeFunctionApi) deploy(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "VALIDATION_ERROR", "bad body")
 		return
 	}
-	if f.quotaRefusedAt != "" {
+	if f.quotaRefusedAt == "deploy" {
 		problem(w, http.StatusUnprocessableEntity, "FUNCTION_INSTANCE_QUOTA_EXCEEDED", quotaTitle)
 		return
 	}

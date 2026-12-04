@@ -43,7 +43,7 @@ type fakeFunctionApi struct {
 	deployFailure   string // when set, a deploy gives up with this reason
 	getsAfterDeploy int
 	refused         int      // deploys and deletes answered 422 INVALID_STATUS because the function was Deploying
-	quotaRefusedAt  string   // "deploy": that endpoint answers 422 FUNCTION_INSTANCE_QUOTA_EXCEEDED
+	quotaRefusedAt  string   // "deploy": when set, a deploy answers 422 FUNCTION_INSTANCE_QUOTA_EXCEEDED
 	events          []string // what the function endpoints answered, in order: "GET Deploying", "GET Active", "UPLOAD", "DEPLOY", "DELETE"
 }
 

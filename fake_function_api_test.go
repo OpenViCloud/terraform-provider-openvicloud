@@ -43,7 +43,7 @@ type fakeFunctionApi struct {
 	deployFailure   string // when set, a deploy gives up with this reason
 	getsAfterDeploy int
 	refused         int      // deploys and deletes answered 422 INVALID_STATUS because the function was Deploying
-	quotaRefusedAt  string   // "upload" or "deploy": that endpoint answers 422 FUNCTION_INSTANCE_QUOTA_EXCEEDED
+	quotaRefusedAt  string   // "deploy": that endpoint answers 422 FUNCTION_INSTANCE_QUOTA_EXCEEDED
 	events          []string // what the function endpoints answered, in order: "GET Deploying", "GET Active", "UPLOAD", "DEPLOY", "DELETE"
 }
 
@@ -363,10 +363,6 @@ func (f *fakeFunctionApi) uploadVersion(w http.ResponseWriter, r *http.Request) 
 		problem(w, http.StatusNotFound, "FUNCTION_NOT_FOUND", "Function not found.")
 		return
 	}
-	if f.quotaRefusedAt == "upload" {
-		problem(w, http.StatusUnprocessableEntity, "FUNCTION_INSTANCE_QUOTA_EXCEEDED", quotaTitle)
-		return
-	}
 	f.events = append(f.events, "UPLOAD")
 	f.uploads = append(f.uploads, upload)
 	version := &fakeVersion{id: fmt.Sprintf("a0000000-0000-4000-8000-%012d", len(f.uploads)), number: len(fn.versions) + 1, config: upload.config, code: upload.code}
@@ -437,7 +433,7 @@ func (f *fakeFunctionApi) deploy(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "VALIDATION_ERROR", "bad body")
 		return
 	}
-	if f.quotaRefusedAt == "deploy" {
+	if f.quotaRefusedAt != "" {
 		problem(w, http.StatusUnprocessableEntity, "FUNCTION_INSTANCE_QUOTA_EXCEEDED", quotaTitle)
 		return
 	}

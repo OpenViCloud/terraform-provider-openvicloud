@@ -518,25 +518,21 @@ func TestFunction_WithNoInstances_UploadsMin0AndMax10(t *testing.T) {
 	})
 }
 
-// The API caps the instances all of a tenant's functions keep running at 10 and answers 422
-// FUNCTION_INSTANCE_QUOTA_EXCEEDED; the provider adds nothing to it: the code and the title reach the diagnostic.
+// The API caps the instances all of a tenant's functions keep running at 10 and refuses the deploy that would pass it with
+// 422 FUNCTION_INSTANCE_QUOTA_EXCEEDED; the provider adds nothing to it: the code and the title reach the diagnostic.
 func TestFunction_TheTenantsInstanceQuotaIsFull_TheCodeAndTheTitleReachTheDiagnostic(t *testing.T) {
-	for _, refusing := range []string{"upload", "deploy"} {
-		t.Run(refusing, func(t *testing.T) {
-			f := newFakeFunctionApi(t)
-			f.quotaRefusedAt = refusing
-			path, hash := writeZip(t, "v1")
-			cfg := newFunctionCfg(path, hash)
-			cfg.extra = "min_instances = 9"
-			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: factories,
-				Steps: []resource.TestStep{{
-					Config:      cfg.render(f.server.URL),
-					ExpectError: regexp.MustCompile(`(?s)FUNCTION_INSTANCE_QUOTA_EXCEEDED.*would\s+keep\s+11\s+instances\s+running;\s+the\s+most\s+is\s+10`),
-				}},
-			})
-		})
-	}
+	f := newFakeFunctionApi(t)
+	f.quotaRefusedAt = "deploy"
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	cfg.extra = "min_instances = 9"
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config:      cfg.render(f.server.URL),
+			ExpectError: regexp.MustCompile(`(?s)FUNCTION_INSTANCE_QUOTA_EXCEEDED.*would\s+keep\s+11\s+instances\s+running;\s+the\s+most\s+is\s+10`),
+		}},
+	})
 }
 
 // A function made at 128 MiB, a size once and the default then, whose configuration names no memory is planned to the new

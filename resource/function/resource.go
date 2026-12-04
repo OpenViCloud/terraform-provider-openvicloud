@@ -156,7 +156,7 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			"min_instances": schema.Int32Attribute{
 				Optional: true, Computed: true, Default: int32default.StaticInt32(0),
 				Description: "Instances kept running even when nothing calls the function, 0 to 9, below max_instances. They are billed like any running instance. " +
-					"The total over all the functions of the account is at most 10. A change uploads a new version. Defaults to 0.",
+					"The min_instances of all the tenant's functions together are at most 10. A change uploads a new version. Defaults to 0.",
 				Validators: []validator.Int32{int32validator.Between(0, 9)},
 			},
 			"max_instances": schema.Int32Attribute{

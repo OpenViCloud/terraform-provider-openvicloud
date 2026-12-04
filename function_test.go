@@ -436,7 +436,7 @@ func TestFunction_AVersionDeployedFromOutside_IsPutBack(t *testing.T) {
 func TestFunction_Imported_IsRecordedInPlace_WithoutUploading(t *testing.T) {
 	f := newFakeFunctionApi(t)
 	id := f.seedFunction("hello", map[string]any{
-		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(128), "timeoutSeconds": float64(30),
+		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(30),
 		"env": map[string]any{"A": "1"},
 	})
 	path, hash := writeZip(t, "v1")
@@ -454,6 +454,58 @@ func TestFunction_Imported_IsRecordedInPlace_WithoutUploading(t *testing.T) {
 				checkFake(func() error {
 					if len(f.uploads) != 0 || len(f.deploys) != 0 {
 						return fmt.Errorf("the import uploaded: %d uploads, %d deploys", len(f.uploads), len(f.deploys))
+					}
+					return nil
+				}),
+			),
+		}},
+	})
+}
+
+// The memory a function gets when the configuration names none is the smallest size, 256 MiB (titan-ops
+// features/catalog/design.md#function-sizes): the upload carries it, and the state holds it.
+func TestFunction_WithNoMemory_UploadsTheDefaultSize256(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config: cfg.render(f.server.URL),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr("openvicloud_function.f", "memory_mib", "256"),
+				checkFake(func() error {
+					if len(f.uploads) != 1 || f.uploads[0].config["memoryMiB"] != float64(256) {
+						return fmt.Errorf("the upload config = %v, want memoryMiB 256", f.uploads)
+					}
+					return nil
+				}),
+			),
+		}},
+	})
+}
+
+// A function made at 128 MiB, a size once and the default then, whose configuration names no memory is planned to the new
+// default: an update in place that makes version 2 at 256 MiB, never a silent keep of 128 (the API no longer takes it).
+func TestFunction_AFunctionAt128WithNoMemoryInItsConfig_IsPlannedToTheNewDefault(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	id := f.seedFunction("hello", map[string]any{
+		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(128), "timeoutSeconds": float64(30),
+	})
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	config := fmt.Sprintf("import {\n  to = openvicloud_function.f\n  id = %q\n}\n", id) + cfg.render(f.server.URL)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config:           config,
+			ConfigPlanChecks: action(plancheck.ResourceActionUpdate),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr("openvicloud_function.f", "memory_mib", "256"),
+				resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "2"),
+				checkFake(func() error {
+					if len(f.uploads) != 1 || f.uploads[0].config["memoryMiB"] != float64(256) {
+						return fmt.Errorf("uploads = %v, want one at memoryMiB 256", f.uploads)
 					}
 					return nil
 				}),
@@ -507,6 +559,7 @@ func TestFunction_ConfigTheApiWouldRefuse_FailsAtPlanWithoutAnyRequest(t *testin
 		"memory between two sizes":                    {func(c *functionCfg) { c.extra = "memory_mib = 200" }, `(?s)memory_mib.*one\s+of`},
 		"memory a multiple of 128 that is not a size": {func(c *functionCfg) { c.extra = "memory_mib = 384" }, `(?s)memory_mib.*one\s+of`},
 		"memory above the largest size":               {func(c *functionCfg) { c.extra = "memory_mib = 4096" }, `(?s)memory_mib.*one\s+of`},
+		"memory of the dropped 128 MiB size":          {func(c *functionCfg) { c.extra = "memory_mib = 128" }, `(?s)memory_mib.*one\s+of`},
 		"timeout one below the least":                 {func(c *functionCfg) { c.extra = "timeout_seconds = 14" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
 		"timeout of one second":                       {func(c *functionCfg) { c.extra = "timeout_seconds = 1" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
 		"timeout above the most":                      {func(c *functionCfg) { c.extra = "timeout_seconds = 301" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
@@ -570,7 +623,7 @@ func TestFunction_ImportedWithASecretEnvironment_IsRecordedWithoutANewVersion(t 
 	f := newFakeFunctionApi(t)
 	f.secrets["DB_PASSWORD"] = &fakeSecret{values: []string{"a", "b"}}
 	id := f.seedFunction("hello", map[string]any{
-		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(128), "timeoutSeconds": float64(30),
+		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(30),
 		"secrets": map[string]any{"DB": map[string]any{"secret": "DB_PASSWORD", "version": float64(2)}},
 	})
 	path, hash := writeZip(t, "v1")
@@ -603,7 +656,7 @@ func TestFunction_UpdateOfAFunctionThatIsDeploying_WaitsBeforeItDeploys(t *testi
 	path, hash := writeZip(t, "v1")
 	first := newFunctionCfg(path, hash)
 	second := first
-	second.extra = "memory_mib = 256"
+	second.extra = "memory_mib = 512" // the default is 256: a change that makes a version
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		Steps: []resource.TestStep{

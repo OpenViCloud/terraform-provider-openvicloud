@@ -24,6 +24,8 @@ resource "openvicloud_function" "hello" {
 
   memory_mib      = 256
   timeout_seconds = 30
+  min_instances   = 0
+  max_instances   = 3
   schedule        = "*/5 * * * *"
 
   environment = { LOG_LEVEL = "info" }

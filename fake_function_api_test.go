@@ -43,8 +43,11 @@ type fakeFunctionApi struct {
 	deployFailure   string // when set, a deploy gives up with this reason
 	getsAfterDeploy int
 	refused         int      // deploys and deletes answered 422 INVALID_STATUS because the function was Deploying
+	quotaRefusedAt  string   // "upload" or "deploy": that endpoint answers 422 FUNCTION_INSTANCE_QUOTA_EXCEEDED
 	events          []string // what the function endpoints answered, in order: "GET Deploying", "GET Active", "UPLOAD", "DEPLOY", "DELETE"
 }
+
+const quotaTitle = "The tenant's functions would keep 11 instances running; the most is 10."
 
 type fakeSecret struct{ values []string }
 
@@ -360,6 +363,10 @@ func (f *fakeFunctionApi) uploadVersion(w http.ResponseWriter, r *http.Request) 
 		problem(w, http.StatusNotFound, "FUNCTION_NOT_FOUND", "Function not found.")
 		return
 	}
+	if f.quotaRefusedAt == "upload" {
+		problem(w, http.StatusUnprocessableEntity, "FUNCTION_INSTANCE_QUOTA_EXCEEDED", quotaTitle)
+		return
+	}
 	f.events = append(f.events, "UPLOAD")
 	f.uploads = append(f.uploads, upload)
 	version := &fakeVersion{id: fmt.Sprintf("a0000000-0000-4000-8000-%012d", len(f.uploads)), number: len(fn.versions) + 1, config: upload.config, code: upload.code}
@@ -367,10 +374,18 @@ func (f *fakeFunctionApi) uploadVersion(w http.ResponseWriter, r *http.Request) 
 	writeJson(w, http.StatusCreated, map[string]any{"versionId": version.id})
 }
 
+// orDefault is what the API gives a version for a number its config left out (or null): the default.
+func orDefault(value, fallback any) any {
+	if value == nil {
+		return fallback
+	}
+	return value
+}
+
 // versionBody is a version as GET …/versions shows it: the configuration with each secret's version resolved to a number.
 func (f *fakeFunctionApi) versionBody(v *fakeVersion) map[string]any {
 	body := map[string]any{"id": v.id, "number": v.number, "runtime": v.config["runtime"], "memoryMiB": v.config["memoryMiB"],
-		"timeoutSeconds": v.config["timeoutSeconds"], "handler": v.config["handler"], "schedule": v.config["schedule"],
+		"timeoutSeconds": v.config["timeoutSeconds"], "minInstances": orDefault(v.config["minInstances"], float64(0)), "maxInstances": orDefault(v.config["maxInstances"], float64(10)), "handler": v.config["handler"], "schedule": v.config["schedule"],
 		"env": v.config["env"], "codeBytes": len(v.code)}
 	secrets := map[string]any{}
 	if configured, ok := v.config["secrets"].(map[string]any); ok {
@@ -420,6 +435,10 @@ func (f *fakeFunctionApi) deploy(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		problem(w, http.StatusBadRequest, "VALIDATION_ERROR", "bad body")
+		return
+	}
+	if f.quotaRefusedAt == "deploy" {
+		problem(w, http.StatusUnprocessableEntity, "FUNCTION_INSTANCE_QUOTA_EXCEEDED", quotaTitle)
 		return
 	}
 	if fn.busy > 0 {

@@ -102,6 +102,7 @@ func uploadConfig(ctx context.Context, m model) (api.UploadFunctionVersionConfig
 	}
 	config := api.UploadFunctionVersionConfig{
 		Runtime: m.Runtime.ValueStringPointer(), MemoryMiB: m.MemoryMib.ValueInt32Pointer(), TimeoutSeconds: m.TimeoutSeconds.ValueInt32Pointer(),
+		MinInstances: m.MinInstances.ValueInt32Pointer(), MaxInstances: m.MaxInstances.ValueInt32Pointer(),
 		Env: &envBody, Secrets: &secretsBody,
 	}
 	if !m.Handler.IsNull() && m.Handler.ValueString() != "" {
@@ -129,6 +130,7 @@ func needsNewVersion(plan, state model) bool {
 	return codeChanged ||
 		!plan.Runtime.Equal(state.Runtime) || !plan.Handler.Equal(state.Handler) ||
 		!plan.MemoryMib.Equal(state.MemoryMib) || !plan.TimeoutSeconds.Equal(state.TimeoutSeconds) ||
+		!plan.MinInstances.Equal(state.MinInstances) || !plan.MaxInstances.Equal(state.MaxInstances) ||
 		!plan.Schedule.Equal(state.Schedule) || !plan.Environment.Equal(state.Environment) ||
 		secretsChanged
 }
@@ -175,6 +177,12 @@ func fillFromVersion(ctx context.Context, m *model, v api.FunctionVersionQueryRe
 	}
 	if v.TimeoutSeconds != nil {
 		m.TimeoutSeconds = types.Int32Value(*v.TimeoutSeconds)
+	}
+	if v.MinInstances != nil {
+		m.MinInstances = types.Int32Value(*v.MinInstances)
+	}
+	if v.MaxInstances != nil {
+		m.MaxInstances = types.Int32Value(*v.MaxInstances)
 	}
 	if v.Schedule != nil && *v.Schedule != "" {
 		m.Schedule = types.StringValue(*v.Schedule)

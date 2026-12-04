@@ -79,7 +79,8 @@ func refs(triples ...string) types.Map {
 func baseModel() model {
 	return model{
 		Name: types.StringValue("hello"), Runtime: types.StringValue("python3.12"), Handler: types.StringValue("app.handler"),
-		MemoryMib: types.Int32Value(128), TimeoutSeconds: types.Int32Value(30), Schedule: types.StringNull(),
+		MemoryMib: types.Int32Value(128), TimeoutSeconds: types.Int32Value(30), MinInstances: types.Int32Value(0), MaxInstances: types.Int32Value(10),
+		Schedule:    types.StringNull(),
 		Environment: strs("A", "1"), SecretEnvironment: refs("S", "DB", "latest"),
 		Filename: types.StringValue("/tmp/a.zip"), SourceCodeHash: types.StringValue("h1"),
 		VersionNumber: types.Int32Value(1),
@@ -93,6 +94,8 @@ func TestNeedsNewVersion_OnlyWhatAVersionCarries(t *testing.T) {
 		"handler":            func(m *model) { m.Handler = types.StringValue("app.other") },
 		"memory":             func(m *model) { m.MemoryMib = types.Int32Value(256) },
 		"timeout":            func(m *model) { m.TimeoutSeconds = types.Int32Value(31) },
+		"min_instances":      func(m *model) { m.MinInstances = types.Int32Value(1) },
+		"max_instances":      func(m *model) { m.MaxInstances = types.Int32Value(9) },
 		"schedule":           func(m *model) { m.Schedule = types.StringValue("* * * * *") },
 		"environment":        func(m *model) { m.Environment = strs("A", "2") },
 		"secret_environment": func(m *model) { m.SecretEnvironment = refs("S", "DB", "2") },
@@ -131,11 +134,21 @@ func TestNeedsNewVersion_OnlyWhatAVersionCarries(t *testing.T) {
 	if !needsNewVersion(func() model { m := baseModel(); m.MemoryMib = types.Int32Value(512); return m }(), imported) {
 		t.Error("an imported function with another memory makes no version")
 	}
+	// Both numbers are part of a version: the same numbers plan nothing, and an imported function that runs others does.
+	sameNumbers := baseModel()
+	sameNumbers.MinInstances, sameNumbers.MaxInstances = types.Int32Value(0), types.Int32Value(10)
+	if needsNewVersion(sameNumbers, baseModel()) {
+		t.Error("the same min_instances and max_instances make a version")
+	}
+	if !needsNewVersion(func() model { m := baseModel(); m.MinInstances = types.Int32Value(2); return m }(), imported) {
+		t.Error("an imported function with another min_instances makes no version")
+	}
 }
 
 func TestUploadConfig_SendsTheModelAsTheConfigPart(t *testing.T) {
 	m := baseModel()
 	m.Schedule = types.StringValue("*/5 * * * *")
+	m.MinInstances, m.MaxInstances = types.Int32Value(2), types.Int32Value(7)
 	m.SecretEnvironment = refs("A", "DB", "latest", "B", "DB", "7")
 	config, diags := uploadConfig(context.Background(), m)
 	if diags.HasError() {
@@ -146,6 +159,7 @@ func TestUploadConfig_SendsTheModelAsTheConfigPart(t *testing.T) {
 	json.Unmarshal(body, &got)
 	secrets := got["secrets"].(map[string]any)
 	if got["runtime"] != "python3.12" || got["handler"] != "app.handler" || got["memoryMiB"] != float64(128) || got["schedule"] != "*/5 * * * *" ||
+		got["minInstances"] != float64(2) || got["maxInstances"] != float64(7) ||
 		secrets["A"].(map[string]any)["version"] != "latest" || secrets["B"].(map[string]any)["version"] != float64(7) ||
 		got["env"].(map[string]any)["A"] != "1" {
 		t.Fatalf("config = %s", body)
@@ -193,6 +207,23 @@ func TestFillFromVersion_TakesWhatTheRunningVersionHas_KeepsLatestWhileTheSecret
 	fillFromVersion(context.Background(), &m2, version(1, "python3.12", 128, nil, map[string]api.FunctionVersionSecretQueryResult{"S": {Secret: &other, Version: &three}}))
 	if !m2.SecretEnvironment.Equal(refs("S", "OTHER", "3")) {
 		t.Fatalf("secret_environment = %v", m2.SecretEnvironment)
+	}
+}
+
+func TestFillFromVersion_TakesMinAndMaxInstances_AVersionWithNoneKeepsWhatTheModelHas(t *testing.T) {
+	m := baseModel()
+	v := version(2, "python3.12", 128, nil, nil)
+	two, six := int32(2), int32(6)
+	v.MinInstances, v.MaxInstances = &two, &six
+	fillFromVersion(context.Background(), &m, v)
+	if m.MinInstances.ValueInt32() != 2 || m.MaxInstances.ValueInt32() != 6 {
+		t.Fatalf("min_instances %v, max_instances %v, want 2 and 6", m.MinInstances, m.MaxInstances)
+	}
+	// An API that names neither leaves the model's numbers, the defaults here.
+	kept := baseModel()
+	fillFromVersion(context.Background(), &kept, version(2, "python3.12", 128, nil, nil))
+	if kept.MinInstances.ValueInt32() != 0 || kept.MaxInstances.ValueInt32() != 10 {
+		t.Fatalf("min_instances %v, max_instances %v, want the defaults 0 and 10", kept.MinInstances, kept.MaxInstances)
 	}
 }
 

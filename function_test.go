@@ -98,6 +98,8 @@ func TestFunction_Create_UploadsTheZipAsMultipart_Deploys_AndWaitsForActive(t *t
 	cfg.extra = `
   memory_mib      = 256
   timeout_seconds = 20
+  min_instances   = 1
+  max_instances   = 4
   schedule        = "*/5 * * * *"
   environment     = { LOG_LEVEL = "info" }
   secret_environment = {
@@ -128,6 +130,7 @@ func TestFunction_Create_UploadsTheZipAsMultipart_Deploys_AndWaitsForActive(t *t
 					}
 					want := map[string]any{
 						"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(20),
+						"minInstances": float64(1), "maxInstances": float64(4), "fromVersionId": nil,
 						"schedule": "*/5 * * * *", "env": map[string]any{"LOG_LEVEL": "info"},
 						// "latest" goes as the string, a pinned version as a number.
 						"secrets": map[string]any{
@@ -189,6 +192,8 @@ func TestFunction_AChangeThatMakesAVersion_UploadsAndDeploysItInPlace(t *testing
 		"source_code_hash": func(t *testing.T, c *functionCfg) { c.filename, c.hash = writeZip(t, "v2") },
 		"memory_mib":       func(t *testing.T, c *functionCfg) { c.extra = "memory_mib = 512" },
 		"timeout_seconds":  func(t *testing.T, c *functionCfg) { c.extra = "timeout_seconds = 60" },
+		"min_instances":    func(t *testing.T, c *functionCfg) { c.extra = "min_instances = 1" },
+		"max_instances":    func(t *testing.T, c *functionCfg) { c.extra = "max_instances = 5" },
 		"handler":          func(t *testing.T, c *functionCfg) { c.handler = "app.other" },
 		"runtime":          func(t *testing.T, c *functionCfg) { c.runtime = "python3.13" },
 		"schedule":         func(t *testing.T, c *functionCfg) { c.extra = `schedule = "0 * * * *"` },
@@ -417,13 +422,15 @@ func TestFunction_AVersionDeployedFromOutside_IsPutBack(t *testing.T) {
 			{
 				PreConfig: func() {
 					for id := range f.functions {
-						f.deployOutside(id, map[string]any{"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(1024), "timeoutSeconds": float64(30)})
+						f.deployOutside(id, map[string]any{"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(1024), "timeoutSeconds": float64(30), "minInstances": float64(3), "maxInstances": float64(8)})
 					}
 				},
 				Config:           cfg.render(f.server.URL),
 				ConfigPlanChecks: action(plancheck.ResourceActionUpdate),
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("openvicloud_function.f", "memory_mib", "256"),
+					resource.TestCheckResourceAttr("openvicloud_function.f", "min_instances", "0"),
+					resource.TestCheckResourceAttr("openvicloud_function.f", "max_instances", "10"),
 					resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "3"),
 				),
 			},
@@ -437,11 +444,11 @@ func TestFunction_Imported_IsRecordedInPlace_WithoutUploading(t *testing.T) {
 	f := newFakeFunctionApi(t)
 	id := f.seedFunction("hello", map[string]any{
 		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(30),
-		"env": map[string]any{"A": "1"},
+		"minInstances": float64(2), "maxInstances": float64(6), "env": map[string]any{"A": "1"},
 	})
 	path, hash := writeZip(t, "v1")
 	cfg := newFunctionCfg(path, hash)
-	cfg.extra = `environment = { A = "1" }`
+	cfg.extra = "environment = { A = \"1\" }\n  min_instances = 2\n  max_instances = 6"
 	config := fmt.Sprintf("import {\n  to = openvicloud_function.f\n  id = %q\n}\n", id) + cfg.render(f.server.URL)
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
@@ -451,6 +458,8 @@ func TestFunction_Imported_IsRecordedInPlace_WithoutUploading(t *testing.T) {
 			Check: resource.ComposeTestCheckFunc(
 				resource.TestCheckResourceAttr("openvicloud_function.f", "id", id),
 				resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "1"),
+				resource.TestCheckResourceAttr("openvicloud_function.f", "min_instances", "2"),
+				resource.TestCheckResourceAttr("openvicloud_function.f", "max_instances", "6"),
 				checkFake(func() error {
 					if len(f.uploads) != 0 || len(f.deploys) != 0 {
 						return fmt.Errorf("the import uploaded: %d uploads, %d deploys", len(f.uploads), len(f.deploys))
@@ -483,6 +492,51 @@ func TestFunction_WithNoMemory_UploadsTheDefaultSize256(t *testing.T) {
 			),
 		}},
 	})
+}
+
+// A configuration that names neither number keeps no instance running and lets the function scale out to 10: the
+// upload carries both, and the state holds them.
+func TestFunction_WithNoInstances_UploadsMin0AndMax10(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config: cfg.render(f.server.URL),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr("openvicloud_function.f", "min_instances", "0"),
+				resource.TestCheckResourceAttr("openvicloud_function.f", "max_instances", "10"),
+				checkFake(func() error {
+					if len(f.uploads) != 1 || f.uploads[0].config["minInstances"] != float64(0) || f.uploads[0].config["maxInstances"] != float64(10) {
+						return fmt.Errorf("the upload config = %v, want minInstances 0 and maxInstances 10", f.uploads)
+					}
+					return nil
+				}),
+			),
+		}},
+	})
+}
+
+// The API caps the instances all of a tenant's functions keep running at 10 and answers 422
+// FUNCTION_INSTANCE_QUOTA_EXCEEDED; the provider adds nothing to it: the code and the title reach the diagnostic.
+func TestFunction_TheTenantsInstanceQuotaIsFull_TheCodeAndTheTitleReachTheDiagnostic(t *testing.T) {
+	for _, refusing := range []string{"upload", "deploy"} {
+		t.Run(refusing, func(t *testing.T) {
+			f := newFakeFunctionApi(t)
+			f.quotaRefusedAt = refusing
+			path, hash := writeZip(t, "v1")
+			cfg := newFunctionCfg(path, hash)
+			cfg.extra = "min_instances = 9"
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{{
+					Config:      cfg.render(f.server.URL),
+					ExpectError: regexp.MustCompile(`(?s)FUNCTION_INSTANCE_QUOTA_EXCEEDED.*would\s+keep\s+11\s+instances\s+running;\s+the\s+most\s+is\s+10`),
+				}},
+			})
+		})
+	}
 }
 
 // A function made at 128 MiB, a size once and the default then, whose configuration names no memory is planned to the new
@@ -563,6 +617,13 @@ func TestFunction_ConfigTheApiWouldRefuse_FailsAtPlanWithoutAnyRequest(t *testin
 		"timeout one below the least":                 {func(c *functionCfg) { c.extra = "timeout_seconds = 14" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
 		"timeout of one second":                       {func(c *functionCfg) { c.extra = "timeout_seconds = 1" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
 		"timeout above the most":                      {func(c *functionCfg) { c.extra = "timeout_seconds = 301" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
+		"min_instances of 10":                         {func(c *functionCfg) { c.extra = "min_instances = 10" }, `(?s)min_instances.*between\s+0\s+and\s+9`},
+		"min_instances below zero":                    {func(c *functionCfg) { c.extra = "min_instances = -1" }, `(?s)min_instances.*between\s+0\s+and\s+9`},
+		"max_instances of 0":                          {func(c *functionCfg) { c.extra = "max_instances = 0" }, `(?s)max_instances.*between\s+1\s+and\s+10`},
+		"max_instances of 11":                         {func(c *functionCfg) { c.extra = "max_instances = 11" }, `(?s)max_instances.*between\s+1\s+and\s+10`},
+		"min_instances equal to max_instances":        {func(c *functionCfg) { c.extra = "min_instances = 3\n  max_instances = 3" }, `(?s)min_instances\s+\(3\)\s+must\s+be\s+below\s+max_instances\s+\(3\)`},
+		"min_instances above max_instances":           {func(c *functionCfg) { c.extra = "min_instances = 5\n  max_instances = 2" }, `(?s)min_instances\s+\(5\)\s+must\s+be\s+below\s+max_instances\s+\(2\)`},
+		"min_instances 9 and max_instances 9":         {func(c *functionCfg) { c.extra = "min_instances = 9\n  max_instances = 9" }, `(?s)min_instances\s+\(9\)\s+must\s+be\s+below\s+max_instances\s+\(9\)`},
 		"handler without a dot":                       {func(c *functionCfg) { c.handler = "handler" }, `(?s)Invalid\s+handler`},
 		"handler with an empty part":                  {func(c *functionCfg) { c.handler = "app..handler" }, `(?s)Invalid\s+handler`},
 		"handler starting with a digit":               {func(c *functionCfg) { c.handler = "1app.handler" }, `(?s)Invalid\s+handler`},
@@ -608,6 +669,15 @@ func TestFunction_ConfigAtTheEdgesOfTheLimits_IsPlanned(t *testing.T) {
 		ProtoV6ProviderFactories: factories,
 		Steps:                    []resource.TestStep{{Config: cfg.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},
 	})
+	// min_instances must be below max_instances: the closest pairs and the widest pair pass.
+	for _, extra := range []string{"min_instances = 0\n  max_instances = 1", "min_instances = 9\n  max_instances = 10", "min_instances = 0\n  max_instances = 10"} {
+		pair := newFunctionCfg(path, hash)
+		pair.extra = extra
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: factories,
+			Steps:                    []resource.TestStep{{Config: pair.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},
+		})
+	}
 	long := newFunctionCfg(path, hash)
 	long.handler = "a." + strings.Repeat("h", 126)
 	long.extra = "timeout_seconds = 300"

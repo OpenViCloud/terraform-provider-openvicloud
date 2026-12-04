@@ -93,9 +93,12 @@ resource "openvicloud_load_balancer" "web" {
 ```
 
 A function (on a tenant with a function cluster) is a zip of code plus its configuration. Every change of the zip
-(`source_code_hash`) or of `runtime`, `handler`, `memory_mib`, `timeout_seconds`, `schedule`, `environment` or
-`secret_environment` uploads a new immutable version and deploys it, in place: the function keeps its id and URL, and
-`version_number` goes up. Only `name` and `cluster_id` replace it. Create and update wait until the new version runs;
+(`source_code_hash`) or of `runtime`, `handler`, `memory_mib`, `timeout_seconds`, `min_instances`, `max_instances`,
+`schedule`, `environment` or `secret_environment` uploads a new immutable version and deploys it, in place: the function
+keeps its id and URL, and `version_number` goes up. Only `name` and `cluster_id` replace it. `min_instances` (default 0)
+is the number of instances that stay running even when nothing calls the function, and they are billed like any running
+instance; `max_instances` (default 10) caps the scale-out. `min_instances` must be below `max_instances`, and the
+`min_instances` of the tenant's functions together are at most 10. Create and update wait until the new version runs;
 a zip is at most 50 MiB and is checked before any request. Set `source_code_hash = filebase64sha256(filename)` (or
 `data.archive_file.<name>.output_base64sha256`): without it a changed zip goes unnoticed. The function's access key is
 not managed here.

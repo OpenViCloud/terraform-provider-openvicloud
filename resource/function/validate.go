@@ -144,12 +144,20 @@ func (cronFields) ValidateString(ctx context.Context, req validator.StringReques
 
 var _ resource.ResourceWithValidateConfig = &function{}
 
-// ValidateConfig refuses a variable name that is in both environment and secret_environment: the API takes one value
-// per name.
+// ValidateConfig refuses a variable name that is in both environment and secret_environment (the API takes one value
+// per name) and a min_instances that is not below max_instances (the API refuses it only after the function exists).
 func (r *function) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var environment, secrets types.Map
+	var minInstances, maxInstances types.Int32
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("environment"), &environment)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("secret_environment"), &secrets)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("min_instances"), &minInstances)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("max_instances"), &maxInstances)...)
+	if !resp.Diagnostics.HasError() && !minInstances.IsNull() && !minInstances.IsUnknown() && !maxInstances.IsNull() && !maxInstances.IsUnknown() &&
+		minInstances.ValueInt32() >= maxInstances.ValueInt32() {
+		resp.Diagnostics.AddAttributeError(path.Root("min_instances"), "Invalid min_instances",
+			fmt.Sprintf("min_instances (%d) must be below max_instances (%d)", minInstances.ValueInt32(), maxInstances.ValueInt32()))
+	}
 	if resp.Diagnostics.HasError() || environment.IsNull() || environment.IsUnknown() || secrets.IsNull() || secrets.IsUnknown() {
 		return
 	}

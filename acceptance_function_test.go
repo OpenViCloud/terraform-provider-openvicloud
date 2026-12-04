@@ -78,6 +78,8 @@ resource "openvicloud_function" "f" {
   filename         = %[6]q
   source_code_hash = %[7]q
   memory_mib       = 256
+  min_instances    = 1
+  max_instances    = 3
   environment      = { LOG_LEVEL = %[3]q }
   secret_environment = {
     DB_PASSWORD = {
@@ -113,6 +115,8 @@ func TestAccFunctionAndSecret_CreateUpdateInPlaceImportDestroy(t *testing.T) {
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("openvicloud_function_secret.s", "version", "1"),
 					resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "1"),
+					resource.TestCheckResourceAttr("openvicloud_function.f", "min_instances", "1"),
+					resource.TestCheckResourceAttr("openvicloud_function.f", "max_instances", "3"),
 					resource.TestCheckResourceAttrSet("openvicloud_function.f", "id"),
 					resource.TestCheckResourceAttrSet("openvicloud_function.f", "cluster_id"),
 					func(s *terraform.State) error {
@@ -132,6 +136,8 @@ func TestAccFunctionAndSecret_CreateUpdateInPlaceImportDestroy(t *testing.T) {
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("openvicloud_function_secret.s", "version", "2"),
 					resource.TestCheckResourceAttr("openvicloud_function.f", "version_number", "2"),
+					resource.TestCheckResourceAttr("openvicloud_function.f", "min_instances", "1"),
+					resource.TestCheckResourceAttr("openvicloud_function.f", "max_instances", "3"),
 					func(s *terraform.State) error {
 						if got := s.RootModule().Resources["openvicloud_function.f"].Primary.ID; got != functionId {
 							return fmt.Errorf("the function was replaced: %s, was %s", got, functionId)

@@ -52,6 +52,8 @@ type model struct {
 	Handler           types.String `tfsdk:"handler"`
 	MemoryMib         types.Int32  `tfsdk:"memory_mib"`
 	TimeoutSeconds    types.Int32  `tfsdk:"timeout_seconds"`
+	MinInstances      types.Int32  `tfsdk:"min_instances"`
+	MaxInstances      types.Int32  `tfsdk:"max_instances"`
 	Schedule          types.String `tfsdk:"schedule"`
 	Environment       types.Map    `tfsdk:"environment"`
 	SecretEnvironment types.Map    `tfsdk:"secret_environment"`
@@ -112,8 +114,8 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
 		Description: "A function of the tenant: the code in a zip, its runtime and its configuration. Every change of the code " +
-			"(source_code_hash) or of runtime, handler, memory_mib, timeout_seconds, schedule, environment or " +
-			"secret_environment uploads a new immutable version and deploys it; the function keeps its id and URL. " +
+			"(source_code_hash) or of runtime, handler, memory_mib, timeout_seconds, min_instances, max_instances, schedule, " +
+			"environment or secret_environment uploads a new immutable version and deploys it; the function keeps its id and URL. " +
 			"Only name and cluster_id replace the function. Create and update wait until the version is running. " +
 			"The access key of the function's URL is not managed here.",
 		Attributes: map[string]schema.Attribute{
@@ -150,6 +152,17 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 				Optional: true, Computed: true, Default: int32default.StaticInt32(30),
 				Description: "How long one call may run, 15 to 300 seconds. The time a cold call or a cron run needs to start the instance counts against it. Defaults to 30.",
 				Validators:  []validator.Int32{int32validator.Between(15, 300)},
+			},
+			"min_instances": schema.Int32Attribute{
+				Optional: true, Computed: true, Default: int32default.StaticInt32(0),
+				Description: "Instances kept running even when nothing calls the function, 0 to 9, below max_instances. They are billed like any running instance. " +
+					"The min_instances of all the tenant's functions together are at most 10. A change uploads a new version. Defaults to 0.",
+				Validators: []validator.Int32{int32validator.Between(0, 9)},
+			},
+			"max_instances": schema.Int32Attribute{
+				Optional: true, Computed: true, Default: int32default.StaticInt32(10),
+				Description: "The most instances the function scales out to, 1 to 10, above min_instances. A change uploads a new version. Defaults to 10.",
+				Validators:  []validator.Int32{int32validator.Between(1, 10)},
 			},
 			"schedule": schema.StringAttribute{
 				Optional:    true,

@@ -73,9 +73,10 @@ portal, and Terraform leaves it as it is. Only a VM's name changes in place; any
 from values the API never returns, which an import (`ssh_key_ids`, `console_password`) or a provider upgrade
 (`console_password`) only records in state.
 
-`console_password` is the password of user `ubuntu` on the VM's console; set it from a sensitive variable, never in a
-`.tf` file. A VM whose state holds none yet (imported, or created by a provider version without this attribute) only
-records it on the next apply and keeps the console password it has: `terraform apply -replace` sets a new one.
+`console_password` is deprecated and will be removed in a later version: the console in the portal asks for no
+password. It still sets the password of user `ubuntu` in the VM; set it from a sensitive variable, never in a `.tf`
+file. A VM whose state holds none yet (imported, or created by a provider version without this attribute) only
+records it on the next apply and keeps the password it has: `terraform apply -replace` sets a new one.
 Upgrading to a version with `console_password` from one without it plans one in-place update per VM, never a
 replacement.
 

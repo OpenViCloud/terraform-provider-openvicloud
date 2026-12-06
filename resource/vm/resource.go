@@ -121,10 +121,11 @@ func (r *vm) Schema(ctx context.Context, req resource.SchemaRequest, resp *resou
 			"console_password": schema.StringAttribute{
 				Optional: true, Computed: true, Sensitive: true,
 				Default: stringdefault.StaticString(""),
-				Description: "Password of user ubuntu on the VM's serial console, 12 to 72 characters; no password when not set. " +
+				Description: "Deprecated, will be removed in a later version: the portal's console asks for no password. " +
+					"Password set for user ubuntu in the VM, 12 to 72 characters; no password when not set. " +
 					"The API keeps only a hash and never returns it; Terraform keeps it in state like other sensitive values. " +
 					"A change replaces the VM. When the state holds none yet (after an import, or after upgrading from a provider " +
-					"version without this attribute), the next apply only records the configured value: the VM keeps the console " +
+					"version without this attribute), the next apply only records the configured value: the VM keeps the " +
 					"password it has, and `terraform apply -replace` sets the new one.",
 				Validators: []validator.String{stringvalidator.UTF8LengthBetween(minConsolePassword, maxConsolePassword)},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(passwordReplaceUnlessImported,

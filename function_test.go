@@ -130,7 +130,7 @@ func TestFunction_Create_UploadsTheZipAsMultipart_Deploys_AndWaitsForActive(t *t
 					}
 					want := map[string]any{
 						"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(20),
-						"minInstances": float64(1), "maxInstances": float64(4), "fromVersionId": nil,
+						"minInstances": float64(1), "maxInstances": float64(4), "fromVersionId": nil, "cronTimeoutSeconds": nil,
 						"schedule": "*/5 * * * *", "env": map[string]any{"LOG_LEVEL": "info"},
 						// "latest" goes as the string, a pinned version as a number.
 						"secrets": map[string]any{
@@ -194,6 +194,7 @@ func TestFunction_AChangeThatMakesAVersion_UploadsAndDeploysItInPlace(t *testing
 		"timeout_seconds":  func(t *testing.T, c *functionCfg) { c.extra = "timeout_seconds = 60" },
 		"min_instances":    func(t *testing.T, c *functionCfg) { c.extra = "min_instances = 1" },
 		"max_instances":    func(t *testing.T, c *functionCfg) { c.extra = "max_instances = 5" },
+		"cron_timeout":     func(t *testing.T, c *functionCfg) { c.extra = "schedule = \"0 * * * *\"\n  cron_timeout_seconds = 120" },
 		"handler":          func(t *testing.T, c *functionCfg) { c.handler = "app.other" },
 		"runtime":          func(t *testing.T, c *functionCfg) { c.runtime = "python3.13" },
 		"schedule":         func(t *testing.T, c *functionCfg) { c.extra = `schedule = "0 * * * *"` },
@@ -518,6 +519,69 @@ func TestFunction_WithNoInstances_UploadsMin0AndMax10(t *testing.T) {
 	})
 }
 
+// A cron timeout goes in the upload config and is kept in the state; one the configuration leaves out is sent as none,
+// and the state keeps none although the API answers the version's timeout: a plan after the apply is empty.
+func TestFunction_ACronTimeout_IsSentWithTheVersion_AndOneLeftOutIsSentAsNone(t *testing.T) {
+	for name, given := range map[string]struct {
+		extra string
+		sent  any
+		state string
+	}{
+		"named":    {"timeout_seconds = 30\n  schedule = \"* * * * *\"\n  cron_timeout_seconds = 120", float64(120), "120"},
+		"left out": {"timeout_seconds = 30\n  schedule = \"* * * * *\"", nil, ""},
+	} {
+		f := newFakeFunctionApi(t)
+		path, hash := writeZip(t, "v1")
+		cfg := newFunctionCfg(path, hash)
+		cfg.extra = given.extra
+		check := resource.TestCheckResourceAttr("openvicloud_function.f", "cron_timeout_seconds", given.state)
+		if given.state == "" {
+			check = resource.TestCheckNoResourceAttr("openvicloud_function.f", "cron_timeout_seconds")
+		}
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: factories,
+			Steps: []resource.TestStep{{
+				Config: cfg.render(f.server.URL),
+				Check: resource.ComposeTestCheckFunc(check, checkFake(func() error {
+					if len(f.uploads) != 1 || f.uploads[0].config["cronTimeoutSeconds"] != given.sent {
+						return fmt.Errorf("%s: the upload config = %v, want cronTimeoutSeconds %v", name, f.uploads, given.sent)
+					}
+					return nil
+				})),
+			}},
+		})
+	}
+}
+
+// An imported version whose cron timeout is not its timeout is recorded with it, and nothing is uploaded.
+func TestFunction_Imported_ShowsACronTimeoutThatIsNotTheTimeout(t *testing.T) {
+	f := newFakeFunctionApi(t)
+	id := f.seedFunction("hello", map[string]any{
+		"runtime": "python3.12", "handler": "app.handler", "memoryMiB": float64(256), "timeoutSeconds": float64(30),
+		"schedule": "* * * * *", "cronTimeoutSeconds": float64(240),
+	})
+	path, hash := writeZip(t, "v1")
+	cfg := newFunctionCfg(path, hash)
+	cfg.extra = "schedule = \"* * * * *\"\n  cron_timeout_seconds = 240"
+	config := fmt.Sprintf("import {\n  to = openvicloud_function.f\n  id = %q\n}\n", id) + cfg.render(f.server.URL)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config:           config,
+			ConfigPlanChecks: action(plancheck.ResourceActionUpdate),
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr("openvicloud_function.f", "cron_timeout_seconds", "240"),
+				checkFake(func() error {
+					if len(f.uploads) != 0 {
+						return fmt.Errorf("the import uploaded %d versions", len(f.uploads))
+					}
+					return nil
+				}),
+			),
+		}},
+	})
+}
+
 // The API caps the instances all of a tenant's functions keep running at 10 and refuses the deploy that would pass it with
 // 422 FUNCTION_INSTANCE_QUOTA_EXCEEDED; the provider adds nothing to it: the code and the title reach the diagnostic.
 func TestFunction_TheTenantsInstanceQuotaIsFull_TheCodeAndTheTitleReachTheDiagnostic(t *testing.T) {
@@ -610,9 +674,13 @@ func TestFunction_ConfigTheApiWouldRefuse_FailsAtPlanWithoutAnyRequest(t *testin
 		"memory a multiple of 128 that is not a size": {func(c *functionCfg) { c.extra = "memory_mib = 384" }, `(?s)memory_mib.*one\s+of`},
 		"memory above the largest size":               {func(c *functionCfg) { c.extra = "memory_mib = 4096" }, `(?s)memory_mib.*one\s+of`},
 		"memory of the dropped 128 MiB size":          {func(c *functionCfg) { c.extra = "memory_mib = 128" }, `(?s)memory_mib.*one\s+of`},
-		"timeout one below the least":                 {func(c *functionCfg) { c.extra = "timeout_seconds = 14" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
-		"timeout of one second":                       {func(c *functionCfg) { c.extra = "timeout_seconds = 1" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
-		"timeout above the most":                      {func(c *functionCfg) { c.extra = "timeout_seconds = 301" }, `(?s)timeout_seconds.*between\s+15\s+and\s+300`},
+		"timeout one below the least":                 {func(c *functionCfg) { c.extra = "timeout_seconds = 14" }, `(?s)timeout_seconds.*between\s+15\s+and\s+60`},
+		"timeout of one second":                       {func(c *functionCfg) { c.extra = "timeout_seconds = 1" }, `(?s)timeout_seconds.*between\s+15\s+and\s+60`},
+		"timeout above the most":                      {func(c *functionCfg) { c.extra = "timeout_seconds = 61" }, `(?s)timeout_seconds.*between\s+15\s+and\s+60`},
+		"timeout of the old most":                     {func(c *functionCfg) { c.extra = "timeout_seconds = 300" }, `(?s)timeout_seconds.*between\s+15\s+and\s+60`},
+		"cron timeout one below the least":            {func(c *functionCfg) { c.extra = "schedule = \"* * * * *\"\n  cron_timeout_seconds = 14" }, `(?s)cron_timeout_seconds.*between\s+15\s+and\s+300`},
+		"cron timeout above the most":                 {func(c *functionCfg) { c.extra = "schedule = \"* * * * *\"\n  cron_timeout_seconds = 301" }, `(?s)cron_timeout_seconds.*between\s+15\s+and\s+300`},
+		"cron timeout without a schedule":             {func(c *functionCfg) { c.extra = "cron_timeout_seconds = 120" }, `(?s)Invalid\s+cron_timeout_seconds.*needs\s+a\s+schedule`},
 		"min_instances of 10":                         {func(c *functionCfg) { c.extra = "min_instances = 10" }, `(?s)min_instances.*between\s+0\s+and\s+9`},
 		"min_instances below zero":                    {func(c *functionCfg) { c.extra = "min_instances = -1" }, `(?s)min_instances.*between\s+0\s+and\s+9`},
 		"max_instances of 0":                          {func(c *functionCfg) { c.extra = "max_instances = 0" }, `(?s)max_instances.*between\s+1\s+and\s+10`},
@@ -674,9 +742,18 @@ func TestFunction_ConfigAtTheEdgesOfTheLimits_IsPlanned(t *testing.T) {
 			Steps:                    []resource.TestStep{{Config: pair.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},
 		})
 	}
+	// cron_timeout_seconds accepts both edges of 15 to 300 with a schedule.
+	for _, edge := range []string{"15", "300"} {
+		cron := newFunctionCfg(path, hash)
+		cron.extra = "schedule = \"* * * * *\"\n  cron_timeout_seconds = " + edge
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: factories,
+			Steps:                    []resource.TestStep{{Config: cron.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},
+		})
+	}
 	long := newFunctionCfg(path, hash)
 	long.handler = "a." + strings.Repeat("h", 126)
-	long.extra = "timeout_seconds = 300"
+	long.extra = "timeout_seconds = 60"
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		Steps:                    []resource.TestStep{{Config: long.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},

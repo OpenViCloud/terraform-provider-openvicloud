@@ -94,8 +94,8 @@ resource "openvicloud_load_balancer" "web" {
 ```
 
 A function (on a tenant with a function cluster) is a zip of code plus its configuration. Every change of the zip
-(`source_code_hash`) or of `runtime`, `handler`, `memory_mib`, `timeout_seconds`, `min_instances`, `max_instances`,
-`schedule`, `environment` or `secret_environment` uploads a new immutable version and deploys it, in place: the function
+(`source_code_hash`) or of `runtime`, `handler`, `memory_mib`, `timeout_seconds`, `cron_timeout_seconds`, `min_instances`,
+`max_instances`, `schedule`, `environment` or `secret_environment` uploads a new immutable version and deploys it, in place: the function
 keeps its id and URL, and `version_number` goes up. Only `name` and `cluster_id` replace it. `min_instances` (default 0)
 is the number of instances that stay running even when nothing calls the function, and they are billed like any running
 instance; `max_instances` (default 10) caps the scale-out. `min_instances` must be below `max_instances`, and the

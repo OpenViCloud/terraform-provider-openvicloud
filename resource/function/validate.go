@@ -145,14 +145,22 @@ func (cronFields) ValidateString(ctx context.Context, req validator.StringReques
 var _ resource.ResourceWithValidateConfig = &function{}
 
 // ValidateConfig refuses a variable name that is in both environment and secret_environment (the API takes one value
-// per name) and a min_instances that is not below max_instances (the API refuses it only after the function exists).
+// per name), a min_instances that is not below max_instances and a cron_timeout_seconds without a schedule (the API
+// refuses both only after the function exists).
 func (r *function) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var environment, secrets types.Map
-	var minInstances, maxInstances types.Int32
+	var minInstances, maxInstances, cronTimeout types.Int32
+	var schedule types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("environment"), &environment)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("secret_environment"), &secrets)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("min_instances"), &minInstances)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("max_instances"), &maxInstances)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("cron_timeout_seconds"), &cronTimeout)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("schedule"), &schedule)...)
+	if !resp.Diagnostics.HasError() && !cronTimeout.IsNull() && !cronTimeout.IsUnknown() && schedule.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("cron_timeout_seconds"), "Invalid cron_timeout_seconds",
+			"cron_timeout_seconds needs a schedule: it is how long a run on the schedule may last")
+	}
 	if !resp.Diagnostics.HasError() && !minInstances.IsNull() && !minInstances.IsUnknown() && !maxInstances.IsNull() && !maxInstances.IsUnknown() &&
 		minInstances.ValueInt32() >= maxInstances.ValueInt32() {
 		resp.Diagnostics.AddAttributeError(path.Root("min_instances"), "Invalid min_instances",

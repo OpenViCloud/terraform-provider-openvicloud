@@ -102,7 +102,8 @@ func uploadConfig(ctx context.Context, m model) (api.UploadFunctionVersionConfig
 	}
 	config := api.UploadFunctionVersionConfig{
 		Runtime: m.Runtime.ValueStringPointer(), MemoryMiB: m.MemoryMib.ValueInt32Pointer(), TimeoutSeconds: m.TimeoutSeconds.ValueInt32Pointer(),
-		MinInstances: m.MinInstances.ValueInt32Pointer(), MaxInstances: m.MaxInstances.ValueInt32Pointer(),
+		CronTimeoutSeconds: m.CronTimeoutSeconds.ValueInt32Pointer(),
+		MinInstances:       m.MinInstances.ValueInt32Pointer(), MaxInstances: m.MaxInstances.ValueInt32Pointer(),
 		Env: &envBody, Secrets: &secretsBody,
 	}
 	if !m.Handler.IsNull() && m.Handler.ValueString() != "" {
@@ -130,6 +131,7 @@ func needsNewVersion(plan, state model) bool {
 	return codeChanged ||
 		!plan.Runtime.Equal(state.Runtime) || !plan.Handler.Equal(state.Handler) ||
 		!plan.MemoryMib.Equal(state.MemoryMib) || !plan.TimeoutSeconds.Equal(state.TimeoutSeconds) ||
+		!plan.CronTimeoutSeconds.Equal(state.CronTimeoutSeconds) ||
 		!plan.MinInstances.Equal(state.MinInstances) || !plan.MaxInstances.Equal(state.MaxInstances) ||
 		!plan.Schedule.Equal(state.Schedule) || !plan.Environment.Equal(state.Environment) ||
 		secretsChanged
@@ -177,6 +179,11 @@ func fillFromVersion(ctx context.Context, m *model, v api.FunctionVersionQueryRe
 	}
 	if v.TimeoutSeconds != nil {
 		m.TimeoutSeconds = types.Int32Value(*v.TimeoutSeconds)
+	}
+	// Unset means the version's timeout: an answer equal to it sets only what the configuration names, so an imported
+	// version that differs shows it.
+	if v.CronTimeoutSeconds != nil && (!m.CronTimeoutSeconds.IsNull() || (v.TimeoutSeconds != nil && *v.CronTimeoutSeconds != *v.TimeoutSeconds)) {
+		m.CronTimeoutSeconds = types.Int32Value(*v.CronTimeoutSeconds)
 	}
 	if v.MinInstances != nil {
 		m.MinInstances = types.Int32Value(*v.MinInstances)

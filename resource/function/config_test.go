@@ -96,6 +96,7 @@ func TestNeedsNewVersion_OnlyWhatAVersionCarries(t *testing.T) {
 		"timeout":            func(m *model) { m.TimeoutSeconds = types.Int32Value(31) },
 		"min_instances":      func(m *model) { m.MinInstances = types.Int32Value(1) },
 		"max_instances":      func(m *model) { m.MaxInstances = types.Int32Value(9) },
+		"cron_timeout":       func(m *model) { m.CronTimeoutSeconds = types.Int32Value(120) },
 		"schedule":           func(m *model) { m.Schedule = types.StringValue("* * * * *") },
 		"environment":        func(m *model) { m.Environment = strs("A", "2") },
 		"secret_environment": func(m *model) { m.SecretEnvironment = refs("S", "DB", "2") },

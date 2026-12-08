@@ -742,6 +742,15 @@ func TestFunction_ConfigAtTheEdgesOfTheLimits_IsPlanned(t *testing.T) {
 			Steps:                    []resource.TestStep{{Config: pair.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},
 		})
 	}
+	// cron_timeout_seconds accepts both edges of 15 to 300 with a schedule.
+	for _, edge := range []string{"15", "300"} {
+		cron := newFunctionCfg(path, hash)
+		cron.extra = "schedule = \"* * * * *\"\n  cron_timeout_seconds = " + edge
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: factories,
+			Steps:                    []resource.TestStep{{Config: cron.render(f.server.URL), PlanOnly: true, ExpectNonEmptyPlan: true}},
+		})
+	}
 	long := newFunctionCfg(path, hash)
 	long.handler = "a." + strings.Repeat("h", 126)
 	long.extra = "timeout_seconds = 60"

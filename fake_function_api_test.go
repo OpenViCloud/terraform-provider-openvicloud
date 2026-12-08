@@ -381,7 +381,7 @@ func orDefault(value, fallback any) any {
 // versionBody is a version as GET …/versions shows it: the configuration with each secret's version resolved to a number.
 func (f *fakeFunctionApi) versionBody(v *fakeVersion) map[string]any {
 	body := map[string]any{"id": v.id, "number": v.number, "runtime": v.config["runtime"], "memoryMiB": v.config["memoryMiB"],
-		"timeoutSeconds": v.config["timeoutSeconds"], "minInstances": orDefault(v.config["minInstances"], float64(0)), "maxInstances": orDefault(v.config["maxInstances"], float64(10)), "handler": v.config["handler"], "schedule": v.config["schedule"],
+		"timeoutSeconds": v.config["timeoutSeconds"], "cronTimeoutSeconds": orDefault(v.config["cronTimeoutSeconds"], v.config["timeoutSeconds"]), "minInstances": orDefault(v.config["minInstances"], float64(0)), "maxInstances": orDefault(v.config["maxInstances"], float64(10)), "handler": v.config["handler"], "schedule": v.config["schedule"],
 		"env": v.config["env"], "codeBytes": len(v.code)}
 	secrets := map[string]any{}
 	if configured, ok := v.config["secrets"].(map[string]any); ok {

@@ -28,6 +28,9 @@ resource "openvicloud_function" "hello" {
   max_instances   = 3
   schedule        = "*/5 * * * *"
 
+  # How long one run on the schedule may last; timeout_seconds is for a call to the URL, at most 60.
+  cron_timeout_seconds = 120
+
   environment = { LOG_LEVEL = "info" }
 
   # tostring(...version) pins the secret's current version, so a changed secret value deploys a new function version.

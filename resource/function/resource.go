@@ -45,22 +45,23 @@ func SetPollInterval(d time.Duration) (restore func()) {
 type function struct{ client *api.ClientWithResponses }
 
 type model struct {
-	Id                types.String `tfsdk:"id"`
-	Name              types.String `tfsdk:"name"`
-	ClusterId         types.String `tfsdk:"cluster_id"`
-	Runtime           types.String `tfsdk:"runtime"`
-	Handler           types.String `tfsdk:"handler"`
-	MemoryMib         types.Int32  `tfsdk:"memory_mib"`
-	TimeoutSeconds    types.Int32  `tfsdk:"timeout_seconds"`
-	MinInstances      types.Int32  `tfsdk:"min_instances"`
-	MaxInstances      types.Int32  `tfsdk:"max_instances"`
-	Schedule          types.String `tfsdk:"schedule"`
-	Environment       types.Map    `tfsdk:"environment"`
-	SecretEnvironment types.Map    `tfsdk:"secret_environment"`
-	Filename          types.String `tfsdk:"filename"`
-	SourceCodeHash    types.String `tfsdk:"source_code_hash"`
-	Url               types.String `tfsdk:"url"`
-	VersionNumber     types.Int32  `tfsdk:"version_number"`
+	Id                 types.String `tfsdk:"id"`
+	Name               types.String `tfsdk:"name"`
+	ClusterId          types.String `tfsdk:"cluster_id"`
+	Runtime            types.String `tfsdk:"runtime"`
+	Handler            types.String `tfsdk:"handler"`
+	MemoryMib          types.Int32  `tfsdk:"memory_mib"`
+	TimeoutSeconds     types.Int32  `tfsdk:"timeout_seconds"`
+	CronTimeoutSeconds types.Int32  `tfsdk:"cron_timeout_seconds"`
+	MinInstances       types.Int32  `tfsdk:"min_instances"`
+	MaxInstances       types.Int32  `tfsdk:"max_instances"`
+	Schedule           types.String `tfsdk:"schedule"`
+	Environment        types.Map    `tfsdk:"environment"`
+	SecretEnvironment  types.Map    `tfsdk:"secret_environment"`
+	Filename           types.String `tfsdk:"filename"`
+	SourceCodeHash     types.String `tfsdk:"source_code_hash"`
+	Url                types.String `tfsdk:"url"`
+	VersionNumber      types.Int32  `tfsdk:"version_number"`
 }
 
 func New() resource.Resource { return &function{} }
@@ -114,7 +115,7 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
 		Description: "A function of the tenant: the code in a zip, its runtime and its configuration. Every change of the code " +
-			"(source_code_hash) or of runtime, handler, memory_mib, timeout_seconds, min_instances, max_instances, schedule, " +
+			"(source_code_hash) or of runtime, handler, memory_mib, timeout_seconds, cron_timeout_seconds, min_instances, max_instances, schedule, " +
 			"environment or secret_environment uploads a new immutable version and deploys it; the function keeps its id and URL. " +
 			"Only name and cluster_id replace the function. Create and update wait until the version is running. " +
 			"The access key of the function's URL is not managed here.",
@@ -150,8 +151,15 @@ func (r *function) Schema(ctx context.Context, req resource.SchemaRequest, resp 
 			},
 			"timeout_seconds": schema.Int32Attribute{
 				Optional: true, Computed: true, Default: int32default.StaticInt32(30),
-				Description: "How long one call may run, 15 to 300 seconds. The time a cold call or a cron run needs to start the instance counts against it. Defaults to 30.",
-				Validators:  []validator.Int32{int32validator.Between(15, 300)},
+				Description: "How long one call to the function's URL may run, 15 to 60 seconds: the time a cold call needs to start the instance counts against it. " +
+					"A call through the internet is cut at about 100 seconds, so the most is 60. Defaults to 30.",
+				Validators: []validator.Int32{int32validator.Between(15, 60)},
+			},
+			"cron_timeout_seconds": schema.Int32Attribute{
+				Optional: true,
+				Description: "How long one run on the schedule may last, 15 to 300 seconds, and only with a schedule. The time a cron run needs to start the instance counts against it. " +
+					"Left out, a run may last timeout_seconds.",
+				Validators: []validator.Int32{int32validator.Between(15, 300)},
 			},
 			"min_instances": schema.Int32Attribute{
 				Optional: true, Computed: true, Default: int32default.StaticInt32(0),

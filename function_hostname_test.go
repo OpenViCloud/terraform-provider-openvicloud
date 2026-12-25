@@ -106,7 +106,8 @@ func TestFunctionHostname_AHostnameAnotherFunctionHolds_TheCodeAndTheTitleReachT
 	})
 }
 
-// The API stores a hostname in lower case without a trailing dot, so another form would plan a change on every plan.
+// The API stores a hostname trimmed, in lower case and without a trailing dot, so another form would plan a change on
+// every plan.
 func TestFunctionHostname_UpperCaseOrATrailingDot_IsRefusedAtPlan_BeforeAnyRequest(t *testing.T) {
 	for hostname, want := range map[string]string{"API.example.com": "lower case", "api.example.com.": "trailing dot"} {
 		t.Run(hostname, func(t *testing.T) {

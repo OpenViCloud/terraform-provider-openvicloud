@@ -559,8 +559,8 @@ func (f *fakeFunctionApi) waitedBefore(kind string, polls int) error {
 
 const fakeCnameTarget = "domains.ovc-run.com"
 
-// addHostname stores the hostname as the API does, lower case without a trailing dot; an add sent again with the same
-// Idempotency-Key answers the first hostname.
+// addHostname stores the hostname lower case without a trailing dot (plan refuses a spaced one); an add sent again
+// with the same Idempotency-Key answers the first hostname.
 func (f *fakeFunctionApi) addHostname(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	key := r.Header.Get("Idempotency-Key")

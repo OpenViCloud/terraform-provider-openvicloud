@@ -31,7 +31,7 @@ output "api_cname_target" {
 ### Required
 
 - `function_id` (String) The function the hostname serves; it must have been deployed. A change replaces the hostname.
-- `hostname` (String) The hostname, in lower case and without a trailing dot, e.g. api.example.com; not ovc-run.com, openvicloud.com or a name under them. A change replaces it.
+- `hostname` (String) The hostname, without a space around it, in lower case and without a trailing dot, e.g. api.example.com; not ovc-run.com, openvicloud.com or a name under them. A change replaces it.
 
 ### Read-Only
 

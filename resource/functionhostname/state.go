@@ -39,7 +39,7 @@ func Created(hostname api.FunctionHostnameQueryResult) (bool, error) {
 	case api.FunctionHostnameStatusFailed, api.FunctionHostnameStatusNotFound:
 		return false, fmt.Errorf("the hostname was not added, it is %s", *hostname.Status)
 	case api.FunctionHostnameStatusDeleting, api.FunctionHostnameStatusDeleted:
-		return false, fmt.Errorf("the hostname is %s, not added", *hostname.Status)
+		return false, fmt.Errorf("the hostname is %s: a delete followed its add", *hostname.Status)
 	}
 	return false, nil
 }

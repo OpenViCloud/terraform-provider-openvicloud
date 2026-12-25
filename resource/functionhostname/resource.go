@@ -60,7 +60,7 @@ func (r *functionHostname) Metadata(ctx context.Context, req resource.MetadataRe
 type storedForm struct{}
 
 func (storedForm) Description(ctx context.Context) string {
-	return "in lower case, without a trailing dot"
+	return "without a space around it, in lower case, without a trailing dot"
 }
 
 func (v storedForm) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
@@ -92,7 +92,7 @@ func (r *functionHostname) Schema(ctx context.Context, req resource.SchemaReques
 			},
 			"hostname": schema.StringAttribute{
 				Required: true, PlanModifiers: replace, Validators: []validator.String{storedForm{}},
-				Description: "The hostname, in lower case and without a trailing dot, e.g. api.example.com; not " +
+				Description: "The hostname, without a space around it, in lower case and without a trailing dot, e.g. api.example.com; not " +
 					"ovc-run.com, openvicloud.com or a name under them. A change replaces it.",
 			},
 			"status": schema.StringAttribute{

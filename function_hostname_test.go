@@ -241,7 +241,7 @@ func TestFunctionHostname_ImportsFromFunctionIdSlashHostnameId(t *testing.T) {
 	})
 }
 
-// The acceptance test adds a real custom hostname where the worker reaches Cloudflare (prd), and the regression module
+// The acceptance test adds a real custom hostname where the worker reaches Cloudflare, and the regression module
 // runs every TestAcc there: without a domain named for it, it skips before any request.
 func TestAcceptanceHostname_SkipsWithoutADomain_OtherwiseIsARandomLabelUnderIt(t *testing.T) {
 	cases := map[string]struct {

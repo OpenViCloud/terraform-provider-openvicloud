@@ -110,7 +110,8 @@ func TestImportId_IsFunctionSlashHostname(t *testing.T) {
 	}
 }
 
-// The API stores a hostname in lower case without a trailing dot: any other form would plan a change every time.
+// The API stores a hostname trimmed, in lower case and without a trailing dot: any other form would plan a change
+// every time.
 func TestCheckHostname_UpperCaseATrailingDotOrSurroundingSpace_IsRefused(t *testing.T) {
 	for _, good := range []string{"api.example.com", "a-b.c0.example.org"} {
 		if problem := CheckHostname(good); problem != "" {

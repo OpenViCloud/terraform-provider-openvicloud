@@ -111,16 +111,18 @@ func TestImportId_IsFunctionSlashHostname(t *testing.T) {
 }
 
 // The API stores a hostname in lower case without a trailing dot: any other form would plan a change every time.
-func TestCheckHostname_UpperCaseOrATrailingDot_IsRefused(t *testing.T) {
+func TestCheckHostname_UpperCaseATrailingDotOrSurroundingSpace_IsRefused(t *testing.T) {
 	for _, good := range []string{"api.example.com", "a-b.c0.example.org"} {
 		if problem := CheckHostname(good); problem != "" {
 			t.Fatalf("%q: %s", good, problem)
 		}
 	}
 	for bad, want := range map[string]string{
-		"API.example.com":  "lower case",
-		"api.example.com.": "trailing dot",
-		"Api.Example.com.": "lower case",
+		"API.example.com":   "lower case",
+		"api.example.com.":  "trailing dot",
+		"Api.Example.com.":  "lower case",
+		" api.example.com":  "space",
+		"api.example.com\n": "space",
 	} {
 		if problem := CheckHostname(bad); !strings.Contains(problem, want) {
 			t.Fatalf("%q: problem = %q, want it to say %q", bad, problem, want)

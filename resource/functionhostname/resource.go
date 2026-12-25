@@ -92,13 +92,13 @@ func (r *functionHostname) Schema(ctx context.Context, req resource.SchemaReques
 			},
 			"hostname": schema.StringAttribute{
 				Required: true, PlanModifiers: replace, Validators: []validator.String{storedForm{}},
-				Description: "The hostname, in lower case and without a trailing dot, e.g. api.example.com; not under " +
-					"ovc-run.com or openvicloud.com. A change replaces it.",
+				Description: "The hostname, in lower case and without a trailing dot, e.g. api.example.com; not " +
+					"ovc-run.com, openvicloud.com or a name under them. A change replaces it.",
 			},
 			"status": schema.StringAttribute{
 				Computed: true,
 				Description: "WaitingForDns (no CNAME to cname_target seen yet), WaitingForCertificate, then Active; Creating or " +
-					"Deleting while a request is pending; Failed (the add gave up), NotFound or Unknown (OpenViCloud could not read it).",
+					"Deleting while a request is pending; Failed (the add gave up), NotFound (OpenViCloud no longer finds it) or Unknown (OpenViCloud could not read it).",
 			},
 			"cname_target": schema.StringAttribute{
 				Computed: true, PlanModifiers: keep,

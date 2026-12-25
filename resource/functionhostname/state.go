@@ -23,8 +23,8 @@ func Find(hostnames []api.FunctionHostnameQueryResult, id string) *api.FunctionH
 
 // Created reports whether an add is done: the hostname has left Creating. Active needs the customer's CNAME, which may
 // come days later, so WaitingForDns and WaitingForCertificate are done too, and so is Unknown (the add went through but
-// its state was not read). A reason fails the add whatever the status; Failed, NotFound, Deleting and Deleted fail
-// it; Creating and a status word the provider does not know keep it waiting.
+// its state was not read). A reason fails the add whatever the status; Failed, NotFound, Deleting and Deleted, which
+// only follow an add that ended, fail it; Creating and a status word the provider does not know keep it waiting.
 func Created(hostname api.FunctionHostnameQueryResult) (bool, error) {
 	if hostname.Status == nil {
 		return false, nil
@@ -39,7 +39,7 @@ func Created(hostname api.FunctionHostnameQueryResult) (bool, error) {
 	case api.FunctionHostnameStatusFailed, api.FunctionHostnameStatusNotFound:
 		return false, fmt.Errorf("the hostname was not added, it is %s", *hostname.Status)
 	case api.FunctionHostnameStatusDeleting, api.FunctionHostnameStatusDeleted:
-		return false, fmt.Errorf("the hostname was deleted before its add finished")
+		return false, fmt.Errorf("the hostname is %s, not added", *hostname.Status)
 	}
 	return false, nil
 }
@@ -79,11 +79,14 @@ func SplitImportId(id string) (function string, hostname string, ok bool) {
 	return parts[0], parts[1], true
 }
 
-// CheckHostname refuses the forms the API accepts but stores otherwise (lower case, no trailing dot): written so, the
-// hostname would differ from the stored one on every plan. The rest of the rule is the API's. It returns the problem,
-// or "".
+// CheckHostname refuses the forms the API accepts but stores otherwise (trimmed, lower case, no trailing dot): written
+// so, the hostname would differ from the stored one on every plan. The rest of the rule is the API's. It returns the
+// problem, or "".
 func CheckHostname(hostname string) string {
-	stored := strings.TrimSuffix(strings.ToLower(hostname), ".")
+	stored := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if strings.TrimSpace(hostname) != hostname {
+		return fmt.Sprintf("write the hostname without a space around it, %q: OpenViCloud stores it trimmed", stored)
+	}
 	if strings.IndexFunc(hostname, unicode.IsUpper) >= 0 {
 		return fmt.Sprintf("write the hostname in lower case, %q: OpenViCloud stores it in lower case without a trailing dot", stored)
 	}

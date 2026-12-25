@@ -31,13 +31,13 @@ output "api_cname_target" {
 ### Required
 
 - `function_id` (String) The function the hostname serves; it must have been deployed. A change replaces the hostname.
-- `hostname` (String) The hostname, in lower case and without a trailing dot, e.g. api.example.com; not under ovc-run.com or openvicloud.com. A change replaces it.
+- `hostname` (String) The hostname, in lower case and without a trailing dot, e.g. api.example.com; not ovc-run.com, openvicloud.com or a name under them. A change replaces it.
 
 ### Read-Only
 
 - `cname_target` (String) The name the CNAME record of the hostname points at.
 - `id` (String) The ID of this resource.
-- `status` (String) WaitingForDns (no CNAME to cname_target seen yet), WaitingForCertificate, then Active; Creating or Deleting while a request is pending; Failed (the add gave up), NotFound or Unknown (OpenViCloud could not read it).
+- `status` (String) WaitingForDns (no CNAME to cname_target seen yet), WaitingForCertificate, then Active; Creating or Deleting while a request is pending; Failed (the add gave up), NotFound (OpenViCloud no longer finds it) or Unknown (OpenViCloud could not read it).
 
 ## Import
 

@@ -2,7 +2,7 @@ package main
 
 // Acceptance test of openvicloud_function_hostname against a real OpenViCloud API with a function cluster. Same setup
 // as acceptance_function_test.go, plus OPENVICLOUD_ACC_HOSTNAME_DOMAIN: the test adds tfacc-<random>.<that domain>.
-// Where the worker reaches Cloudflare (prd) the add registers a real custom hostname, so the test runs only where an
+// Where the worker reaches Cloudflare the add registers a real custom hostname, so the test runs only where an
 // operator names a domain for it.
 
 import (
@@ -53,8 +53,7 @@ resource "openvicloud_function_hostname" "h" {
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { preCheck(t) },
 		ProtoV6ProviderFactories: factories,
-		// The function's delete is refused while one of its hostnames is still being deleted, so a function gone means
-		// its hostname went first.
+		// A function's delete removes every hostname it still has, so a function gone leaves no hostname behind.
 		CheckDestroy: func(s *terraform.State) error { return functionLeftovers(t, name, "") },
 		Steps: []resource.TestStep{
 			{

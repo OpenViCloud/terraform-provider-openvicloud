@@ -1,5 +1,5 @@
 // Package functionhostname is the openvicloud_function_hostname resource: a hostname of the customer's own that
-// serves a function (titan-ops docs/features/ovc-function/design.md#function-custom-domain). A hostname cannot change
+// serves a function (titan-ops features/ovc-function/design.md#function-custom-domain). A hostname cannot change
 // in place; the API has no GET for one hostname, only the list of its function.
 package functionhostname
 

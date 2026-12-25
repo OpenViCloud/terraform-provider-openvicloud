@@ -37,7 +37,7 @@ func newHostnameFake(t *testing.T) (*fakeFunctionApi, string) {
 	return f, f.seedFunction("hello", map[string]any{"runtime": "python3.12", "handler": "app.handler"})
 }
 
-// titan-ops docs/features/ovc-function/design.md#function-custom-domain: the add carries an Idempotency-Key, and the
+// titan-ops features/ovc-function/design.md#function-custom-domain: the add carries an Idempotency-Key, and the
 // create waits until the hostname leaves Creating, not until it is Active, which needs the customer's CNAME first.
 func TestFunctionHostname_Create_WaitsUntilItLeavesCreating_AndRecordsStatusAndCnameTarget(t *testing.T) {
 	f, functionId := newHostnameFake(t)

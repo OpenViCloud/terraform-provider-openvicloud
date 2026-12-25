@@ -11,7 +11,7 @@ OpenViCloud portal (API tokens page).
 | Kind | Name |
 |---|---|
 | Data source | `openvicloud_clusters`, `openvicloud_templates`, `openvicloud_vm_offerings`, `openvicloud_volume_offerings` |
-| Resource | `openvicloud_network`, `openvicloud_firewall_rule`, `openvicloud_ssh_key`, `openvicloud_vm`, `openvicloud_volume`, `openvicloud_volume_attachment`, `openvicloud_load_balancer`, `openvicloud_function_secret`, `openvicloud_function` |
+| Resource | `openvicloud_network`, `openvicloud_firewall_rule`, `openvicloud_ssh_key`, `openvicloud_vm`, `openvicloud_volume`, `openvicloud_volume_attachment`, `openvicloud_load_balancer`, `openvicloud_function_secret`, `openvicloud_function`, `openvicloud_function_hostname` |
 
 ```hcl
 terraform {
@@ -110,6 +110,11 @@ version is uploaded) or a number, so a rotated secret reaches a running function
 `version = tostring(openvicloud_function_secret.db.version)` to have the rotation plan one. Destroying a secret a
 running function still uses fails with `FUNCTION_SECRET_IN_USE`.
 
+A function hostname is a hostname of your own that serves a function: point it with a CNAME record at
+`cname_target`. Create waits until OpenViCloud has added it (`status` `WaitingForDns` or later), not until it is
+`Active`, which needs that record. Every change replaces it. A hostname deleted outside Terraform, or removed by
+OpenViCloud because it did not become `Active` within 7 days, leaves the state, and the next plan adds it again.
+
 ```hcl
 resource "openvicloud_function_secret" "db" {
   name  = "DB_PASSWORD"
@@ -137,7 +142,8 @@ resource "openvicloud_function" "hello" {
 - `go test ./...`: unit tests.
 - `TF_ACC=1 go test -run TestAcc -timeout 30m .`: acceptance tests against a real OpenViCloud API; set
   `OPENVICLOUD_API_URL` and `OPENVICLOUD_TOKEN` (and `OPENVICLOUD_TEST_CLUSTER`, default `local`). They create and
-  destroy resources named `tfacc-<random>`.
+  destroy resources named `tfacc-<random>`. The function hostname test runs only with `OPENVICLOUD_ACC_HOSTNAME_DOMAIN`
+  set to a domain to add `tfacc-<random>.<domain>` under: where the API reaches Cloudflare, the hostname is real.
 - `scripts/sync-spec.sh <commit>`: copy the API contract from a commit of OpenViCloud/titan-control-plane and regenerate the client;
   `api/SOURCE` records the commit.
 - `go tool tfplugindocs generate --provider-name openvicloud`: regenerate the registry pages in `docs/` from the

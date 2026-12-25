@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/function"
+	"github.com/OpenViCloud/terraform-provider-openvicloud/resource/functionhostname"
 )
 
 // fakeFunctionApi answers the /v1 routes of functions and function secrets from memory, so Terraform itself plans and
@@ -45,6 +47,21 @@ type fakeFunctionApi struct {
 	refused         int      // deploys and deletes answered 422 INVALID_STATUS because the function was Deploying
 	quotaRefusedAt  string   // "deploy": when set, a deploy answers 422 FUNCTION_INSTANCE_QUOTA_EXCEEDED
 	events          []string // what the function endpoints answered, in order: "GET Deploying", "GET Active", "UPLOAD", "DEPLOY", "DELETE"
+
+	hostnames         map[string]*fakeHostname // by id
+	hostnameAdds      []map[string]any         // POST …/hostnames bodies
+	hostnameKeys      []string                 // Idempotency-Key of every add
+	hostnameDeletes   []string                 // hostname ids sent to DELETE
+	hostnameRefused   int                      // deletes answered 422 INVALID_STATUS because the hostname was Creating
+	hostnameCreating  int                      // lists that still show a new hostname Creating
+	hostnameDeleting  int                      // lists that still show a deleted hostname Deleting
+	hostnameFailure   string                   // when set, an add gives up with this reason
+	hostnameSettlesAt string                   // the status an add ends in; WaitingForDns when unset
+}
+
+type fakeHostname struct {
+	id, function, hostname, status, reason string
+	pollsLeft                              int // lists that still show Creating or Deleting
 }
 
 const quotaTitle = "The tenant's functions would keep 11 instances running; the most is 10."
@@ -76,10 +93,11 @@ type fakeUpload struct {
 func newFakeFunctionApi(t *testing.T) *fakeFunctionApi {
 	f := &fakeFunctionApi{
 		clusters: []string{"local-function"}, secrets: map[string]*fakeSecret{}, secretUse: map[string]string{},
-		functions: map[string]*fakeFunction{},
+		functions: map[string]*fakeFunction{}, hostnames: map[string]*fakeHostname{},
 	}
 	// The waits of the function resource poll every 5 s; against a fake they need not.
 	t.Cleanup(function.SetPollInterval(time.Millisecond))
+	t.Cleanup(functionhostname.SetPollInterval(time.Millisecond))
 	mux := http.NewServeMux()
 	logged := func(handler http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +119,9 @@ func newFakeFunctionApi(t *testing.T) *fakeFunctionApi {
 	mux.HandleFunc("POST /v1/tenant/functions/{id}/versions", logged(f.uploadVersion))
 	mux.HandleFunc("GET /v1/tenant/functions/{id}/versions", logged(f.listVersions))
 	mux.HandleFunc("POST /v1/tenant/functions/{id}/deploy", logged(f.deploy))
+	mux.HandleFunc("GET /v1/tenant/functions/{id}/hostnames", logged(f.listHostnames))
+	mux.HandleFunc("POST /v1/tenant/functions/{id}/hostnames", logged(f.addHostname))
+	mux.HandleFunc("DELETE /v1/tenant/functions/{id}/hostnames/{hostnameId}", logged(f.deleteHostname))
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
 	return f
@@ -532,4 +553,136 @@ func (f *fakeFunctionApi) waitedBefore(kind string, polls int) error {
 		return fmt.Errorf("%s came after %d polls that saw Deploying, want at least %d: %v", kind, deploying, polls, f.events)
 	}
 	return nil
+}
+
+// ---- hostnames
+
+const fakeCnameTarget = "domains.ovc-run.com"
+
+// addHostname stores the hostname lower case without a trailing dot (plan refuses a spaced one); an add sent again
+// with the same Idempotency-Key answers the first hostname.
+func (f *fakeFunctionApi) addHostname(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	key := r.Header.Get("Idempotency-Key")
+	if json.NewDecoder(r.Body).Decode(&body) != nil || key == "" {
+		problem(w, http.StatusBadRequest, "VALIDATION_ERROR", "bad body or no Idempotency-Key")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn, ok := f.functions[r.PathValue("id")]
+	if !ok || fn.status == "Deleted" {
+		problem(w, http.StatusNotFound, "FUNCTION_NOT_FOUND", "Function not found.")
+		return
+	}
+	if fn.running == "" {
+		problem(w, http.StatusUnprocessableEntity, "INVALID_STATUS", "The function has never been deployed.")
+		return
+	}
+	for i, earlier := range f.hostnameKeys {
+		if earlier == key {
+			writeJson(w, http.StatusCreated, map[string]any{"hostnameId": fmt.Sprintf("40000000-0000-4000-8000-%012d", i+1)})
+			return
+		}
+	}
+	name := strings.TrimSuffix(strings.ToLower(fmt.Sprint(body["hostname"])), ".")
+	for _, h := range f.hostnames {
+		if h.hostname == name {
+			problem(w, http.StatusConflict, "FUNCTION_HOSTNAME_TAKEN", "The hostname "+name+" is already used by a function.")
+			return
+		}
+	}
+	f.hostnameAdds = append(f.hostnameAdds, body)
+	f.hostnameKeys = append(f.hostnameKeys, key)
+	id := fmt.Sprintf("40000000-0000-4000-8000-%012d", len(f.hostnameKeys))
+	f.hostnames[id] = &fakeHostname{id: id, function: fn.id, hostname: name, status: "Creating", pollsLeft: f.hostnameCreating}
+	writeJson(w, http.StatusCreated, map[string]any{"hostnameId": id})
+}
+
+// listHostnames answers the hostnames of a function; every list counts down the ones Creating or Deleting, and a
+// hostname whose delete ran out leaves the list, as a Deleted one does.
+func (f *fakeFunctionApi) listHostnames(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn, ok := f.functions[r.PathValue("id")]
+	if !ok || fn.status == "Deleted" {
+		problem(w, http.StatusNotFound, "FUNCTION_NOT_FOUND", "Function not found.")
+		return
+	}
+	list := []map[string]any{}
+	for _, h := range f.hostnames {
+		if h.function != fn.id {
+			continue
+		}
+		if h.status == "Creating" || h.status == "Deleting" {
+			if h.pollsLeft > 0 {
+				h.pollsLeft--
+			} else if h.status == "Deleting" {
+				delete(f.hostnames, h.id)
+				continue
+			} else if f.hostnameFailure != "" {
+				h.status, h.reason = "Failed", f.hostnameFailure
+			} else {
+				h.status = cmp.Or(f.hostnameSettlesAt, "WaitingForDns")
+			}
+		}
+		body := map[string]any{"id": h.id, "hostname": h.hostname, "status": h.status, "cnameTarget": fakeCnameTarget,
+			"createdAt": "2026-12-25T00:00:00Z"}
+		if h.reason != "" {
+			body["requestFailureReason"] = h.reason
+		}
+		list = append(list, body)
+	}
+	writeJson(w, http.StatusOK, list)
+}
+
+func (f *fakeFunctionApi) deleteHostname(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h, ok := f.hostnames[r.PathValue("hostnameId")]
+	if !ok || h.function != r.PathValue("id") {
+		problem(w, http.StatusNotFound, "FUNCTION_HOSTNAME_NOT_FOUND", "Hostname not found.")
+		return
+	}
+	if h.status == "Creating" {
+		f.hostnameRefused++
+		problem(w, http.StatusUnprocessableEntity, "INVALID_STATUS", "The hostname is Creating.")
+		return
+	}
+	f.hostnameDeletes = append(f.hostnameDeletes, h.id)
+	if h.status != "Deleting" {
+		h.status, h.reason, h.pollsLeft = "Deleting", "", f.hostnameDeleting
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// seedHostname adds a hostname to a function, as another client (portal, CLI) would have; it returns its id.
+func (f *fakeFunctionApi) seedHostname(function, hostname, status string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hostnameKeys = append(f.hostnameKeys, "seeded")
+	id := fmt.Sprintf("40000000-0000-4000-8000-%012d", len(f.hostnameKeys))
+	f.hostnames[id] = &fakeHostname{id: id, function: function, hostname: hostname, status: status}
+	return id
+}
+
+// stayCreating puts every hostname back in Creating (an add from the portal, an apply that was interrupted) for n
+// more lists: a delete meanwhile is refused with 422 INVALID_STATUS, as the API does.
+func (f *fakeFunctionApi) stayCreating(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, h := range f.hostnames {
+		h.status, h.pollsLeft = "Creating", n
+	}
+}
+
+// hostnameIds is the id of every hostname the fake holds, any status.
+func (f *fakeFunctionApi) hostnameIds() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ids := []string{}
+	for id := range f.hostnames {
+		ids = append(ids, id)
+	}
+	return ids
 }

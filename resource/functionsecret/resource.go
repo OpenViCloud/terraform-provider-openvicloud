@@ -163,7 +163,7 @@ func sendVersion(sleep func(time.Duration), send func(key string) (*int32, *http
 	if err != nil {
 		return 0, err
 	}
-	number, err := strconv.Atoi(text)
+	number, err := strconv.ParseInt(text, 10, 32)
 	return int32(number), err
 }
 

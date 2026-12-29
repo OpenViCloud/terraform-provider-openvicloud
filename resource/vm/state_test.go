@@ -137,11 +137,20 @@ func TestDeletable_WhileCreating_Waits(t *testing.T) {
 	}
 }
 
-func TestDeletable_AtRestOrStoppingOrDeleting_Goes(t *testing.T) {
+func TestDeletable_AtRestOrDeleting_Goes(t *testing.T) {
 	for _, status := range []api.VmStatus{api.VmStatusRunning, api.VmStatusStopped, api.VmStatusUnknown, api.VmStatusNotFound,
-		api.VmStatusFailed, api.VmStatusStopping, api.VmStatusStarting, api.VmStatusDeleting} {
+		api.VmStatusFailed, api.VmStatusDeleting} {
 		if !Deletable(aVm(status)) {
-			t.Fatalf("%s: a delete wins over stop and start, repeats a pending delete, and removes a failed create", status)
+			t.Fatalf("%s: a delete repeats a pending delete, and removes a failed create", status)
+		}
+	}
+}
+
+// The API refuses a delete while a start or a stop is pending (VM_INVALID_STATUS): the provider waits for it.
+func TestDeletable_WhileStartingOrStopping_Waits(t *testing.T) {
+	for _, status := range []api.VmStatus{api.VmStatusStarting, api.VmStatusStopping} {
+		if Deletable(aVm(status)) {
+			t.Fatalf("%s: the API refuses to delete a VM whose start or stop is pending", status)
 		}
 	}
 }

@@ -62,8 +62,8 @@ func Gone(code int, v *api.VmQueryResult) (bool, error) {
 	return false, nil
 }
 
-// Deletable reports whether the API takes a delete now: it refuses one while the create is pending. A delete wins over
-// a pending stop or start, and repeats a pending delete; a status the provider does not know is waited out.
+// Deletable reports whether the API takes a delete now: it refuses one while a create, start, stop or snapshot is
+// pending. A delete repeats a pending delete; a status the provider does not know is waited out.
 func Deletable(v api.VmQueryResult) bool {
 	if v.Status == nil {
 		return false
@@ -72,8 +72,8 @@ func Deletable(v api.VmQueryResult) bool {
 	switch {
 	case atRest(status):
 		return true
-	case status == api.VmStatusUnknown, status == api.VmStatusStarting, status == api.VmStatusStopping,
-		status == api.VmStatusDeleting, status == api.VmStatusNotFound, status == api.VmStatusFailed, status == api.VmStatusDeleted:
+	case status == api.VmStatusUnknown, status == api.VmStatusDeleting, status == api.VmStatusNotFound,
+		status == api.VmStatusFailed, status == api.VmStatusDeleted:
 		return true
 	}
 	return false
